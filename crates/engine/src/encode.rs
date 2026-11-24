@@ -303,3 +303,122 @@ pub fn check(needs: Needs) -> anyhow::Result<()> {
     }
     anyhow::bail!("{}: {}", mc_model::i18n::tr("GStreamer-Plugins fehlen", "GStreamer plugins are missing"), missing.join(", "))
 }
+
+/// Makes sure that what leaves a video encoder carries the timestamps of what went in.
+///
+/// Encoders are expected to pass timestamps through, and current ones do. GStreamer's VA-API
+/// encoders before 1.24 number their output themselves instead, evenly at the frame rate: a
+/// picture that is missing – and pictures do go missing, a compositor skips one under load –
+/// then pulls everything after it forward, and the picture runs ahead of the sound for the rest
+/// of the recording. (Seen on Debian 12: flashes every 0.83 s instead of every second.)
+///
+/// So the times of the pictures going in are noted, and each picture coming out is compared: one
+/// that still has its time is left alone, one whose time is none of those that went in gets the
+/// time of the picture it must be – the oldest not yet seen coming out, as encoders here are run
+/// without reordering.
+pub fn keep_timestamps(encoder: &gst::Element) {
+    use parking_lot::Mutex;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+    let (Some(sink), Some(src)) = (encoder.static_pad("sink"), encoder.static_pad("src")) else { return };
+    // Times are compared as running times: an encoder may move its timestamps as a whole (many
+    // put a thousand hours on them to keep decoding times positive) and says so in its segment.
+    fn segment(pad: &gst::Pad) -> Option<gst::FormattedSegment<gst::ClockTime>> {
+        let event = pad.sticky_event::<gst::event::Segment>(0)?;
+        event.segment().downcast_ref::<gst::ClockTime>().cloned()
+    }
+    // Running times that went in and have not come out yet; and what the last one coming out was
+    // (as it came, as it left)
+    let waiting: Arc<Mutex<VecDeque<gst::ClockTime>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let last: Arc<Mutex<Option<(gst::ClockTime, gst::ClockTime)>>> = Arc::new(Mutex::new(None));
+    {
+        let waiting = waiting.clone();
+        sink.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+            let time = info.buffer().and_then(|b| b.pts()).and_then(|pts| segment(pad)?.to_running_time(pts));
+            if let Some(time) = time {
+                let mut w = waiting.lock();
+                w.push_back(time);
+                // an encoder that swallows pictures for good must not make this grow for ever
+                while w.len() > 900 {
+                    w.pop_front();
+                }
+            }
+            gst::PadProbeReturn::Ok
+        });
+    }
+    src.add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
+        let Some(gst::PadProbeData::Buffer(buffer)) = &mut info.data else { return gst::PadProbeReturn::Ok };
+        let Some(segment) = segment(pad) else { return gst::PadProbeReturn::Ok };
+        let Some(came) = buffer.pts().and_then(|pts| segment.to_running_time(pts)) else { return gst::PadProbeReturn::Ok };
+        let mut last = last.lock();
+        let restored = match *last {
+            // a second buffer for the same picture (headers sent ahead of it)
+            Some((as_it_came, as_it_left)) if as_it_came == came => as_it_left,
+            _ => restore(&mut waiting.lock(), came),
+        };
+        *last = Some((came, restored));
+        if restored != came {
+            if let Some(pts) = segment.position_from_running_time(restored) {
+                let buffer = buffer.make_mut();
+                if buffer.dts().is_some() {
+                    buffer.set_dts(pts);
+                }
+                buffer.set_pts(pts);
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+}
+
+/// The time a picture coming out of an encoder stands for, given the times still waiting to come
+/// out (oldest first) and the time the encoder put on it.
+fn restore(waiting: &mut std::collections::VecDeque<gst::ClockTime>, pts: gst::ClockTime) -> gst::ClockTime {
+    match waiting.iter().position(|t| *t == pts) {
+        // It kept its time. Anything older never came out: the encoder dropped it.
+        Some(index) => {
+            waiting.drain(..=index);
+            pts
+        }
+        // A time of the encoder's own making: this is the oldest picture still waiting
+        None => waiting.pop_front().unwrap_or(pts),
+    }
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::restore;
+    use gstreamer as gst;
+    use std::collections::VecDeque;
+
+    fn ms(n: u64) -> gst::ClockTime {
+        gst::ClockTime::from_mseconds(n)
+    }
+
+    #[test]
+    fn times_that_were_kept_stay() {
+        let mut waiting: VecDeque<_> = [ms(0), ms(33), ms(100)].into();
+        assert_eq!(restore(&mut waiting, ms(0)), ms(0));
+        assert_eq!(restore(&mut waiting, ms(33)), ms(33));
+        assert_eq!(restore(&mut waiting, ms(100)), ms(100));
+        assert!(waiting.is_empty());
+    }
+
+    #[test]
+    fn evenly_renumbered_times_get_back_the_gaps() {
+        // one picture in six missing going in; the encoder numbers what it gets 0, 33, 67, 100 …
+        let went_in = [0, 33, 67, 133, 167, 200];
+        let mut waiting: VecDeque<_> = went_in.iter().map(|t| ms(*t)).collect();
+        let came_out = [0, 33, 67, 100, 133, 166];
+        let restored: Vec<_> = came_out.iter().map(|t| restore(&mut waiting, ms(*t))).collect();
+        assert_eq!(restored, went_in.map(ms));
+        assert!(waiting.is_empty());
+    }
+
+    #[test]
+    fn a_picture_the_encoder_dropped_is_passed_over() {
+        let mut waiting: VecDeque<_> = [ms(0), ms(33), ms(67)].into();
+        assert_eq!(restore(&mut waiting, ms(0)), ms(0));
+        assert_eq!(restore(&mut waiting, ms(67)), ms(67));
+        assert!(waiting.is_empty());
+    }
+}

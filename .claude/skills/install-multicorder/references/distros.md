@@ -12,12 +12,12 @@ explaining a choice to the user.
 | | How |
 |---|---|
 | Arch Linux (and what derives from it) | installed, built and run on a real machine |
-| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container, November 2026: `tools/install-deps.sh --run` installed the packages, and `tools/check-system.sh` then found everything to build and, to run, an H.264 encoder (x264; OpenH264 on Fedora and openSUSE), an AAC encoder and software Vulkan. The build was started (some 200 crates compiled without an error) and stopped before the end. **The program was never run there.** |
-| Debian 12 | every needed file (plugin, `.pc` file, tool) looked up in its own index of which package holds which file. Nothing was installed or built. |
+| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container on that machine (November 2026), with the distribution's own Mesa and VA-API drivers on its Intel graphics: `tools/install-deps.sh --run`, the build, the selftest (0 dropped, picture and sound within 1 ms), install and removal. **Nothing that needs a desktop session was tried there**: no cameras, no share dialog, no window. |
+| Debian 12 | the same – and its Vulkan driver (Mesa 22.3) drew only about 24 of 30 pictures a second at 1080p, where OpenGL (`WGPU_BACKEND=gl`) drew all of them. |
 | Everything else | not at all |
 
-So on anything but Arch, treat the list as a well-founded starting point and
-`tools/check-system.sh` plus the selftest as the proof. If a name turns out wrong, find the
+So the package lists are proven for those releases, and on anything else a well-founded
+starting point – with `tools/check-system.sh` plus the selftest as the proof. If a name turns out wrong, find the
 right one ([below](#any-other-distribution)) and tell the user, so that it can be corrected in
 `tools/install-deps.sh`.
 
@@ -56,8 +56,15 @@ package on Debian 13 and Ubuntu 24.04 and later (`apt install rustup`, then
 packages `rust` and `rustup` exclude each other; if `rustup` is there, use it.
 
 **GStreamer.** 1.22 is the oldest that builds (Debian 12 has exactly that; Ubuntu 24.04: 1.24,
-Debian 13: 1.26, Ubuntu 26.04 and Fedora 45: 1.28). Development was on 1.28; an older one may
-show problems that were never seen. Say so if something odd happens on 1.22 or 1.24.
+Debian 13: 1.26, Ubuntu 26.04 and Fedora 45: 1.28). Development was on 1.28. One fault of the
+older ones is known and worked around: up to 1.24 the graphics card's encoder does not pass
+the pictures' timestamps on unchanged (1.22 renumbers them outright, which let the picture run
+ahead of the sound); the program now puts the right times back. Say so if something else odd happens on 1.22 or 1.24.
+
+**Old graphics drivers.** On Debian 12 (Mesa 22.3) Vulkan was too slow to draw 30 pictures a
+second at 1080p on Intel graphics; the selftest's `Pictures:` line shows it. OpenGL kept up:
+`WGPU_BACKEND=gl multicorder`. To make that lasting, the user can put the variable into the
+launcher entry's `Exec=` line (`Exec=env WGPU_BACKEND=gl …`) – ask before editing it.
 
 **H.264 encoders** are where distributions differ for patent reasons, and the app needs one to
 record at all. It picks the first that exists: the graphics card's (`vah264enc`, NVIDIA's

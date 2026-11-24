@@ -107,7 +107,7 @@ beeps of the sound. A good result exits with status 0 and has
 
 - a `Graphics:` line (Vulkan, or OpenGL where there is no Vulkan driver),
 - an encoder for H.264 and for AAC,
-- `0 dropped`,
+- `0 dropped` and a `Pictures:` line with all of them, or all but one or two (`180 of 180`),
 - three `Median` lines within a few milliseconds - the picture's two halves against each other
   and each against the sound; they are labelled *Camera*, *Screen* and *Microphone* because the
   same check is used on real recordings (in German on a German desktop),
@@ -115,6 +115,10 @@ beeps of the sound. A good result exits with status 0 and has
 
 The recording and a copy of the report stay in the temporary folder
 (`/tmp/multicorder-selftest/`, `/tmp/multicorder-selftest.txt`); they are small and can go.
+
+If `Pictures:` says the machine does not keep up, the recording is still in sync but stutters;
+an old graphics driver is the usual reason, and the line itself says what to try
+(`WGPU_BACKEND=gl`, which draws with OpenGL – the user then starts the app that way too).
 
 A `Missing for recording / capture / streaming / guests: …` line names plugin sets by their Arch
 names; `references/distros.md` says what they are called elsewhere. Recording is the one the app

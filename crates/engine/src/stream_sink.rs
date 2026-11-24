@@ -90,6 +90,7 @@ fn build(s: &StreamSettings, location: &str) -> Result<Parts> {
     pipeline.by_name("sink").unwrap().set_property("location", location);
     let e = pipeline.by_name("enc").unwrap();
     encode::configure_video(&e, s.video_bitrate_kbps as u64 * 1000, 2 * fps as u64, RateControl::Constant);
+    encode::keep_timestamps(&e);
     let a = pipeline.by_name("aenc").unwrap();
     encode::configure_aac(&a, s.audio_bitrate_kbps as u64 * 1000);
     let video = pipeline.by_name("v").unwrap().downcast::<gst_app::AppSrc>().unwrap();

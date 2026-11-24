@@ -15,7 +15,7 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-140 automated tests pass (`cargo test`): 89 of the project model (ported from the Mac's), 43 of
+143 automated tests pass (`cargo test`): 89 of the project model (ported from the Mac's), 46 of
 the engine, 8 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
@@ -164,6 +164,38 @@ found is fixed: the check starts every tool, the install script on Arch names on
 that are missing, removal leaves nothing behind, the launcher entry carries the full path, and
 the selftest's report follows the desktop's language instead of always being German.
 
+### Other distributions
+
+In a container of each, on the same machine – its kernel and its Intel graphics, but the
+distribution's own userland: Mesa, VA-API driver, GStreamer, compiler. The steps are the
+README's: `tools/install-deps.sh --run`, `cargo build --release`, `multicorder --selftest`,
+`tools/install.sh`, uninstall. All steps ran through on all six.
+
+| | GStreamer, Rust | Build | Encoders the selftest used | Picture − sound |
+|---|---|---|---|---|
+| Debian 13 | 1.26, rustup 1.100 | 11 min | graphics card (low-power VA-API), FFmpeg AAC | +1 ms, 0 dropped |
+| Ubuntu 26.04 | 1.28, rustup 1.100 | 11 min | graphics card (low-power VA-API), FFmpeg AAC | +1 ms, 0 dropped |
+| Fedora 45 | 1.28, its own 1.100 | 13.5 min | OpenH264 on the CPU, fdk-aac | +1 ms, 0 dropped |
+| openSUSE Tumbleweed | 1.28, its own 1.99 | 16 min | graphics card (VA-API), fdk-aac | +1 ms, 0 dropped |
+| Ubuntu 24.04 | 1.24, rustup 1.100 | 12 min | graphics card (low-power VA-API), FFmpeg AAC | +1 ms, 0 dropped (−6 ms throughout before the timestamp guard below) |
+| Debian 12 | 1.22, rustup 1.100 | 11 min | graphics card (low-power VA-API), FFmpeg AAC | see below |
+
+Debian 12 showed two things. Its graphics-card encoder renumbers the timestamps of the pictures
+it is given (see "What testing changed"); with the guard against that, picture and sound stay
+together. And its Vulkan driver (Mesa 22.3) is slow at handing pictures back: 141 to 150 of 180
+pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive, at +1 ms.
+
+### Flatpak
+
+`tools/build-flatpak.sh` builds a bundle of 21 MB on the freedesktop 26.08 runtime (a quarter of
+an hour). Installed for the user and run inside the sandbox on the development machine: the
+selftest (graphics-card encoder through the runtime's VA-API extension, 180 of 180 pictures,
++1 ms), and the app itself – record, pause, stop, cut, export of test signals (take 0.0 ms,
+0 dropped).
+The window draws as outside the sandbox, the library lists the camera and the microphones, a
+microphone delivers, the virtual camera comes up as a PipeWire node, and with the right to own a
+name on the session bus the panel icon registers.
+
 ### Load
 
 Screen (1080p, 30 fps) with camera and microphone, previewed and recorded as 1080p30 H.264: about
@@ -188,21 +220,13 @@ screen: camera, four microphones and test signals in 0.11 cores.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
   NVIDIA).
 - The Arch package build (`packaging/arch/PKGBUILD` builds from the repository's remote).
-- **A finished build, and the program running, on any distribution but Arch.** What there is:
-  in containers of Debian 13, Ubuntu 24.04 and 26.04, Fedora 45 and openSUSE Tumbleweed,
-  `tools/install-deps.sh --run` installed its packages, and `tools/check-system.sh` then found
-  everything the build needs (Rust 1.99 or 1.100, GStreamer 1.24 to 1.28) and, of what running
-  needs, everything a container can have: an H.264 encoder (x264; OpenH264 on Fedora and
-  openSUSE), an AAC encoder, Vulkan drawn by the CPU. The build was started on each and stopped
-  before the end, with 186 to 272 crates compiled and no error; the selftest never ran. On
-  Debian 12 the script failed – it took the name `rustup`, which Debian 12 knows without having
-  the package, for something installable; that is corrected, and not tried again. Its package
-  names come from the distribution's index of which package holds which file.
-- **The Flatpak** (`packaging/flatpak`): its first build was stopped part-way, 119 crates in
-  and without an error. The runtime turned out to have what is needed – Rust 1.98, and of
-  GStreamer everything the program uses, x264 and an AAC encoder included. The program has
-  never run inside the sandbox.
-
+- **On the other distributions, everything that needs a desktop session.** The containers had
+  none: no PipeWire, no portal, no window. Cameras, microphones, the share dialog, the interface
+  itself were only ever seen on Arch. Nor was any of it tried on those distributions' own
+  kernels, or with AMD or NVIDIA graphics.
+- **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
+  livestream, stream keys in the keyring, global shortcuts. The kernel module for the virtual
+  camera cannot be set up from inside a sandbox at all.
 ## What testing changed
 
 Found by running, not by reading:
@@ -247,3 +271,19 @@ Found by running, not by reading:
   of each: following only the first left the race with the others (an output and its follower
   into a third: 7 of 8 runs affected, a 30 and a 60 fps output into one: 4 of 8). The format run did not notice, because it judged
   files, lengths and dropped frames but only printed the sync; it judges that now.
+- On Debian 12 the recorded picture ran ahead of the sound: flashes every 0.83 s instead of
+  every second. GStreamer's VA-API encoders before 1.24 do not pass on the timestamps of the
+  pictures they are given; they number their output evenly at the frame rate, so every picture
+  that is missing on the way in pulls all later ones forward. (GStreamer's own tools show it:
+  128 pictures with gaps come out ending at 4.23 s instead of 4.97 s.) The times of the pictures
+  going into the encoder are now noted and put back on what comes out. The first attempt at
+  that produced files with no picture at all, on every system: encoders shift all timestamps by
+  a thousand hours and say so in their segment, so the comparison has to be made in running
+  time. The selftest caught it. Ubuntu 24.04 (GStreamer 1.24) had a milder form of the same –
+  sound a steady 6 ms behind – which the guard also removed.
+- The same Debian drew only about 24 of 30 pictures a second, which is what made pictures go
+  missing in the first place: Mesa 22.3's Vulkan is slow at handing a picture back. The selftest
+  now counts the pictures it wrote and names OpenGL as the thing to try.
+- The install script took a package name that Debian 12 merely knows for one it can install.
+- In the Flatpak the panel icon failed: it answers under a bus name of its own, which a sandbox
+  has to be told to allow.

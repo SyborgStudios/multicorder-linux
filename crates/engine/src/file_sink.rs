@@ -29,6 +29,8 @@ pub struct RecordingResult {
     pub duration: f64,
     pub bytes: u64,
     pub dropped_frames: u64,
+    /// Pictures written into the file (0 for a file without a picture)
+    pub video_frames: u64,
     pub error: Option<String>,
     /// Gemeinsam für alle Dateien einer Aufnahme
     pub take_id: Option<Uuid>,
@@ -51,6 +53,7 @@ pub struct FileSink {
     session: Arc<RecordingSession>,
     last_video: Mutex<Option<u64>>,
     dropped: AtomicU64,
+    frames: AtomicU64,
     error: Mutex<Option<String>>,
     max_time: Mutex<f64>,
 }
@@ -116,6 +119,7 @@ impl FileSink {
         pipeline.by_name("file").unwrap().set_property("location", path.to_string_lossy().as_ref());
         if let Some(enc) = pipeline.by_name("enc") {
             encode::configure_video(&enc, settings.video_bitrate(), 2 * fps as u64, RateControl::Variable);
+            encode::keep_timestamps(&enc);
         }
         for i in 0..tracks.len() {
             if let Some(a) = pipeline.by_name(&format!("aenc{i}")) {
@@ -148,6 +152,7 @@ impl FileSink {
             session,
             last_video: Mutex::new(None),
             dropped: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
             error: Mutex::new(None),
             max_time: Mutex::new(0.0),
         })
@@ -185,6 +190,7 @@ impl FileSink {
             duration: *self.max_time.lock(),
             bytes: std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0),
             dropped_frames: self.dropped.load(Ordering::Relaxed),
+            video_frames: self.frames.load(Ordering::Relaxed),
             error: self.error.lock().clone(),
             take_id: Some(self.session.take_id),
             audio_track_sources: self.audio.iter().map(|(id, _)| match id {
@@ -234,6 +240,8 @@ impl Sink for FileSink {
         buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
         if v.push_buffer(buf).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.frames.fetch_add(1, Ordering::Relaxed);
         }
         self.note_time(rel);
         self.check_bus();

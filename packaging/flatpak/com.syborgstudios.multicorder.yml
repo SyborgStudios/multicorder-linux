@@ -1,12 +1,11 @@
 # Multicorder as a Flatpak: one file that installs on any distribution.
 #
-# A start, not a finished package: this has not been built to the end yet, and the program has
-# never been run inside the sandbox. What is known: the 26.08 runtime's Rust is new enough, and
-# its GStreamer has everything the program uses, x264 and an AAC encoder included (the graphics
-# card's encoder shows up only on a machine that has one).
+#   tools/build-flatpak.sh        builds dist/multicorder.flatpak from this file
 #
-#   flatpak-builder --user --install --install-deps-from=flathub --force-clean build \
-#       packaging/flatpak/com.syborgstudios.multicorder.yml
+# Tried on one machine (Arch, Hyprland, Intel graphics), inside the sandbox: the selftest, and
+# the app recording, pausing, cutting and exporting test signals; microphones, the virtual camera
+# as a PipeWire node and the panel icon come up. Not tried there yet: the share dialog for
+# screens and windows, a camera's picture, guests, a livestream, the keyring.
 #
 # The crates are fetched while building (build-args: --share=network). That keeps this file
 # short; Flathub does not allow it and would need the crates listed as sources
@@ -36,8 +35,10 @@ finish-args:
   - --filesystem=xdg-videos
   # stream keys in the keyring
   - --talk-name=org.freedesktop.secrets
-  # the icon in the panel
+  # the icon in the panel: the panel is told about it, and the icon answers under a name of its
+  # own (org.kde.StatusNotifierItem-…), which the sandbox has to let it take
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.*
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin

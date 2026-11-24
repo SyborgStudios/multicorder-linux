@@ -58,8 +58,29 @@ Under X11 everything works except capturing screens and windows.
 
 ## Installing
 
-There is no package to download yet: Multicorder is built from source on your machine. That is
-a handful of commands – or one sentence to an AI coding agent.
+Three ways: a Flatpak that installs on any distribution, a coding agent that builds it for
+you, or the same by hand.
+
+### As a Flatpak
+
+One file, any distribution that has Flatpak:
+
+```sh
+flatpak install --user multicorder.flatpak        # the file from the latest release
+flatpak run com.syborgstudios.multicorder
+```
+
+The bundle is on the [releases page](https://github.com/SyborgStudios/multicorder-linux/releases/latest).
+Build it yourself with `tools/build-flatpak.sh` (needs `flatpak` and `flatpak-builder`; writes
+`dist/multicorder.flatpak`).
+
+It runs in Flatpak's sandbox on the freedesktop runtime, which brings GStreamer, x264 and the
+graphics card's encoder with it – nothing else to install. Tried inside the sandbox so far, on
+one machine: the selftest, and recording, pausing, cutting and exporting test signals;
+microphones, the virtual camera as a PipeWire node and the panel icon come up. Not tried there
+yet: the share dialog for screens and windows, a camera's picture, guests, a livestream, the
+keyring. The virtual camera for programs that do not use PipeWire (the v4l2loopback kernel
+module) cannot be set up from inside a sandbox.
 
 ### With an AI coding agent
 
@@ -100,9 +121,9 @@ How far each distribution was tried:
 
 | | |
 |---|---|
-| Arch Linux and derivatives | installed, built and run on a real machine |
-| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container: the script installed the packages, and the check then found everything the build needs and an H.264 and an AAC encoder to run with. The build was started and stopped before the end; the program was not run there |
-| Debian 12 | package names taken from its own index of which package holds which file; nothing was installed or built |
+| Arch Linux and derivatives | installed, built and run on a real machine, with everything in [docs/verification.md](docs/verification.md) |
+| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container on that machine, with the distribution's own drivers on its Intel graphics: the script installed the packages, the build ran through, the selftest recorded in sync with no picture dropped, install and removal worked. What needs a desktop session – cameras, the share dialog, the window itself – was not tried there |
+| Debian 12 | the same, with a catch: its Vulkan driver (Mesa 22.3) managed only about 24 of 30 pictures a second at 1080p. With OpenGL – `WGPU_BACKEND=gl multicorder` – it kept up. The selftest says so when it happens |
 | Everything else | not tried – `tools/check-system.sh` tells what is missing |
 
 The names package by package, what differs between distributions (Rust, H.264 encoders) and

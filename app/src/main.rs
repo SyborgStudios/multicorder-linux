@@ -217,6 +217,18 @@ fn selftest() -> anyhow::Result<()> {
     }
     for r in &results {
         report += &format!("{} ({:.2} s, {} dropped)\n", r.path.display(), r.duration, r.dropped_frames);
+        // The output draws 30 pictures a second if the machine keeps up. Where it does not, the
+        // recording stays in sync but stutters – and an older graphics driver is a usual reason.
+        let expected = (r.duration * 30.0).round() as u64;
+        if r.video_frames + 2 < expected {
+            report += &format!("Pictures: {} of {expected} – the machine does not keep up with 30 a second", r.video_frames);
+            if engine.gpu.description().contains("Vulkan") {
+                report += "; try OpenGL: WGPU_BACKEND=gl multicorder --selftest";
+            }
+            report += "\n";
+        } else {
+            report += &format!("Pictures: {} of {expected}\n", r.video_frames);
+        }
         if let Some(e) = &r.error {
             report += &format!("Error: {e}\n");
         }

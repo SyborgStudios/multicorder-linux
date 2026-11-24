@@ -12,10 +12,9 @@
 # says what is needed by what it is, so that the packages can be looked up
 # (tools/check-system.sh then shows what is still missing).
 #
-# The package names for Arch were tried on a real machine. Those for Debian 13, Ubuntu 24.04 and
-# 26.04, Fedora 45 and openSUSE Tumbleweed were installed by this script in containers, after
-# which tools/check-system.sh found everything the build needs; the build itself was not run to
-# the end there. Debian 12 was only looked up in its package index.
+# Tried on a real Arch machine, and in containers of Debian 12 and 13, Ubuntu 24.04 and 26.04,
+# Fedora 45 and openSUSE Tumbleweed: there this script installed the packages, and the build and
+# the program's selftest ran through.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

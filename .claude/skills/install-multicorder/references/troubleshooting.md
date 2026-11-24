@@ -43,6 +43,7 @@ The first error is the cause; what follows it is usually fallout.
 | `Graphics:` shows `llvmpipe` or `lavapipe` | no driver for the graphics card: drawing happens on the CPU | the Vulkan driver of the card (`distros.md`) |
 | no graphics device at all, or a panic in `wgpu` | neither Vulkan nor OpenGL works | drivers; over SSH check that `/dev/dri` is readable (group `video` or `render`) |
 | `H.264 encoder: x264enc` or `openh264enc` on a machine with Intel or AMD graphics | the hardware encoder is not usable | `gst-inspect-1.0 vah264enc`; the VA-API driver (`vainfo` lists `H264 … EncSlice`); on Fedora with AMD see `distros.md` |
+| `Pictures: 141 of 180 – the machine does not keep up …` | drawing or reading back the picture takes longer than a 30th of a second: a busy machine, or an old graphics driver (seen with Mesa 22.3's Vulkan on Debian 12) | on an idle machine try `WGPU_BACKEND=gl multicorder --selftest`; if that keeps up, start the app the same way |
 | `Median` lines far from 0 ms, or dropped frames | the machine was busy, or the encoder is too slow | run it again on an idle machine; if it stays: report it with the output |
 | an encoder is named but the file cannot be read back | an old or odd encoder | try another: `MULTICORDER_H264_ENCODER=x264enc multicorder --selftest` |
 
