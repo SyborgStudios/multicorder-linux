@@ -3,7 +3,8 @@
 # distribution: the tools to build it, GStreamer with its plugins, and what it uses when it runs.
 #
 #   tools/install-deps.sh              print the commands
-#   tools/install-deps.sh --run        run them (asks for the password through sudo)
+#   tools/install-deps.sh --run        run them (asks for the password through sudo; without a
+#                                      terminal – a script, an agent – nothing is asked back)
 #   tools/install-deps.sh --optional   also print what is optional: hardware encoding, x264,
 #                                      the virtual camera for all programs …
 #
@@ -23,7 +24,7 @@ for arg in "$@"; do
     case "$arg" in
         --run) run=1 ;;
         --optional) optional=1 ;;
-        -h | --help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install-deps: unknown option $arg" >&2; exit 2 ;;
     esac
 done
@@ -84,6 +85,9 @@ say() { notes="$notes$1
 
 sudo=""
 [ "$(id -u)" -eq 0 ] || sudo="sudo "
+# pacman asks before it installs. Run from here without a terminal, there is nobody to answer.
+noconfirm=""
+if [ "$run" -eq 1 ] && [ ! -t 0 ]; then noconfirm=" --noconfirm"; fi
 
 case "$family" in
 arch)
@@ -95,6 +99,8 @@ arch)
     [ -n "$portal" ] && [ "$portal" != cosmic ] && packages="$packages xdg-desktop-portal-$portal"
     case "$gpus" in *intel*) packages="$packages vulkan-intel intel-media-driver" ;; esac
     case "$gpus" in *amd*) packages="$packages vulkan-radeon" ;; esac
+    # no graphics card to be seen (a virtual machine): Vulkan drawn by the CPU
+    [ -z "$gpus" ] && packages="$packages vulkan-swrast"
     # Only what is not there yet: pacman would bring every package named up to the newest
     # version, and updating some packages but not the rest is what Arch does not support.
     wanted=""
@@ -104,11 +110,11 @@ arch)
     if [ -z "$wanted" ]; then
         say "All packages are installed already."
     elif ls /var/lib/pacman/sync/*.db > /dev/null 2>&1; then
-        add "${sudo}pacman -S --needed$wanted"
+        add "${sudo}pacman -S --needed$noconfirm$wanted"
         say "If pacman cannot download a package (error 404), its package lists are out of date: ${sudo}pacman -Syu --needed$wanted – that updates the whole system along with it."
     else
         # a freshly installed system has no package lists, and without them nothing is found
-        add "${sudo}pacman -Syu --needed$wanted"
+        add "${sudo}pacman -Syu --needed$noconfirm$wanted"
         say "This system has no package lists yet, so they are fetched first – and with them come the updates that are pending (-Syu). Installing from new lists without updating (-Sy alone) is what Arch does not support."
     fi
     if [ "$optional" -eq 1 ]; then
@@ -162,6 +168,8 @@ suse)
     packages="gcc gcc-c++ make cmake pkgconf-pkg-config git-core gstreamer-devel gstreamer-plugins-base-devel gstreamer-plugins-bad-devel gstreamer gstreamer-utils gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad gstreamer-plugins-libav gstreamer-plugin-pipewire gstreamer-libnice glib-networking pipewire xdg-desktop-portal fontconfig xdg-utils libvulkan1"
     case "$gpus" in *intel*) packages="$packages libvulkan_intel intel-media-driver" ;; esac
     case "$gpus" in *amd*) packages="$packages libvulkan_radeon Mesa-libva" ;; esac
+    # no graphics card to be seen (a virtual machine): Vulkan drawn by the CPU
+    [ -z "$gpus" ] && packages="$packages libvulkan_lvp"
     case "$portal" in gnome | kde | wlr | hyprland | cosmic) packages="$packages xdg-desktop-portal-$portal" ;; esac
     if [ "$rust_ok" -eq 0 ]; then
         case "$ID" in
