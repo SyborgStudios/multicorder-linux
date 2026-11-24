@@ -1,0 +1,350 @@
+//! `--script`: drive the app the way its buttons do, for automated checks and for pictures of
+//! every state (Mac: `--store-shot`, `--editor-shot`, the self-tests).
+//!
+//! Steps are separated by semicolons:
+//!
+//! ```text
+//! wait 2; record; wait 3; pause; wait 1; pause; stop; idle; shot take.png;
+//! cut; idle; shot edit.png; export hevc; idle; mode export; shot export.png; quit
+//! ```
+//!
+//! `idle` waits until nothing is in progress any more (files being closed, a take being put on
+//! the timeline, an export). What happens is printed, one line per step.
+//!
+//! All steps: `wait SECONDS`, `idle`, `record`, `pause`, `stop`, `discard`, `restart`,
+//! `shot FILE.png`, `mode record|edit|export`, `cut`, `export [h264|hevc|aac|wav]`,
+//! `template camera|screen|podcast|multicam|meeting`, `add KIND`, `select KIND`, `choose` (ask the
+//! desktop again for the selected screen or window), `delete` (the selected node),
+//! `layout single|side-by-side|pip|grid|presentation`, `compact [off]`, `shortcuts [off]`,
+//! `enlarge [off]`, `status`, `quit`. `KIND` is a node kind such as `screen`, `window`, `camera`,
+//! `filerecorder`, `stream`, `virtualcamera`.
+
+use crate::app::{App, Mode, Selection};
+use eframe::egui;
+use mc_engine::export::ExportFormat;
+use mc_model::composition::LayoutPreset;
+use mc_model::NodeKind;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    Wait(f64),
+    Idle,
+    Record,
+    Pause,
+    Stop,
+    /// Discard the running take (and record again)
+    Discard(bool),
+    Shot(PathBuf),
+    Mode(Mode),
+    /// Put the last take on the timeline ("Cut Now")
+    Cut,
+    Export(ExportFormat),
+    /// Select the first node of a kind (its settings show in the inspector)
+    Select(NodeKind),
+    Add(NodeKind),
+    /// Ask the desktop again which screen or window the selected node shows
+    Choose,
+    /// Remove the selected node
+    Delete,
+    Layout(LayoutPreset),
+    /// Mini control on or off
+    Compact(bool),
+    Shortcuts(bool),
+    /// Program picture across the whole window on or off
+    Enlarge(bool),
+    /// Print what the app sees of its surroundings: sources, idle time, sleep lock, camera
+    Status,
+    /// Start over from a template
+    Template(mc_model::templates::Template),
+    Quit,
+}
+
+fn kind(name: &str) -> Option<NodeKind> {
+    let wanted = name.to_lowercase().replace(['-', '_', ' '], "");
+    NodeKind::ALL.into_iter().find(|k| format!("{k:?}").to_lowercase() == wanted)
+}
+
+fn on(word: Option<&str>) -> bool {
+    !matches!(word, Some("off" | "0" | "false"))
+}
+
+/// The steps of a script; the first word that is not understood is the error.
+pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
+    let mut steps = VecDeque::new();
+    for part in text.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+        let (word, rest) = part.split_once(char::is_whitespace).map(|(w, r)| (w, r.trim())).unwrap_or((part, ""));
+        let arg = (!rest.is_empty()).then_some(rest);
+        let step = match (word, arg) {
+            ("wait", Some(s)) => Step::Wait(s.parse().map_err(|_| format!("wait: “{s}” is not a number of seconds"))?),
+            ("idle", None) => Step::Idle,
+            ("record", None) => Step::Record,
+            ("pause", None) => Step::Pause,
+            ("stop", None) => Step::Stop,
+            ("discard", None) => Step::Discard(false),
+            ("restart", None) => Step::Discard(true),
+            ("shot", Some(file)) => Step::Shot(PathBuf::from(file)),
+            ("mode", Some("record")) => Step::Mode(Mode::Record),
+            ("mode", Some("edit")) => Step::Mode(Mode::Edit),
+            ("mode", Some("export")) => Step::Mode(Mode::Export),
+            ("cut", None) => Step::Cut,
+            ("export", None | Some("h264")) => Step::Export(ExportFormat::H264),
+            ("export", Some("hevc")) => Step::Export(ExportFormat::Hevc),
+            ("export", Some("aac")) => Step::Export(ExportFormat::Aac),
+            ("export", Some("wav")) => Step::Export(ExportFormat::Wav),
+            ("select", Some(k)) => Step::Select(kind(k).ok_or_else(|| format!("select: no node kind “{k}”"))?),
+            ("add", Some(k)) => Step::Add(kind(k).ok_or_else(|| format!("add: no node kind “{k}”"))?),
+            ("layout", Some("single")) => Step::Layout(LayoutPreset::Single),
+            ("layout", Some("side-by-side")) => Step::Layout(LayoutPreset::SideBySide),
+            ("layout", Some("pip")) => Step::Layout(LayoutPreset::PictureInPicture),
+            ("layout", Some("grid")) => Step::Layout(LayoutPreset::Grid),
+            ("layout", Some("presentation")) => Step::Layout(LayoutPreset::Presenter),
+            ("compact", a) => Step::Compact(on(a)),
+            ("shortcuts", a) => Step::Shortcuts(on(a)),
+            ("enlarge", a) => Step::Enlarge(on(a)),
+            ("choose", None) => Step::Choose,
+            ("delete", None) => Step::Delete,
+            ("status", None) => Step::Status,
+            ("template", Some("camera")) => Step::Template(mc_model::templates::Template::CameraAndMicrophone),
+            ("template", Some("screen")) => Step::Template(mc_model::templates::Template::ScreenWithCamera),
+            ("template", Some("podcast")) => Step::Template(mc_model::templates::Template::Podcast),
+            ("template", Some("multicam")) => Step::Template(mc_model::templates::Template::MultiCamera),
+            ("template", Some("meeting")) => Step::Template(mc_model::templates::Template::Meeting),
+            ("quit", None) => Step::Quit,
+            _ => return Err(format!("not understood: “{part}”")),
+        };
+        steps.push_back(step);
+    }
+    Ok(steps)
+}
+
+enum Waiting {
+    Until(Instant),
+    Idle,
+    /// A picture of the window was asked for; frames until it is given up
+    Shot(PathBuf, u32),
+}
+
+pub struct Script {
+    steps: VecDeque<Step>,
+    waiting: Option<Waiting>,
+}
+
+impl Script {
+    pub fn new(steps: VecDeque<Step>) -> Script {
+        Script { steps, waiting: None }
+    }
+}
+
+impl App {
+    /// Carry on with the script, once per frame.
+    pub(crate) fn script_tick(&mut self, ctx: &egui::Context) {
+        if self.script.is_none() {
+            return;
+        }
+        // The script moves on with time, not with input: keep the frames coming
+        ctx.request_repaint_after(Duration::from_millis(30));
+        loop {
+            let busy = self.busy();
+            match self.script.as_mut().and_then(|s| s.waiting.as_mut()) {
+                Some(Waiting::Until(t)) if Instant::now() < *t => return,
+                Some(Waiting::Idle) if busy => return,
+                Some(Waiting::Shot(path, patience)) => {
+                    let image = ctx.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                            _ => None,
+                        })
+                    });
+                    match image {
+                        Some(image) => {
+                            let [w, h] = image.size;
+                            let pixels: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+                            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            match image::save_buffer(&*path, &pixels, w as u32, h as u32, image::ColorType::Rgba8) {
+                                Ok(()) => println!("shot: {} ({w}×{h})", path.display()),
+                                Err(e) => println!("shot: {} FAILED: {e}", path.display()),
+                            }
+                        }
+                        None if *patience > 0 => {
+                            *patience -= 1;
+                            return;
+                        }
+                        None => println!("shot: {} FAILED: the window gave no picture", path.display()),
+                    }
+                }
+                _ => {}
+            }
+            let Some(script) = self.script.as_mut() else { return };
+            script.waiting = None;
+            let Some(step) = script.steps.pop_front() else {
+                self.script = None;
+                return;
+            };
+            self.run_step(step, ctx);
+        }
+    }
+
+    fn wait(&mut self, waiting: Waiting) {
+        if let Some(s) = self.script.as_mut() {
+            s.waiting = Some(waiting);
+        }
+    }
+
+    fn run_step(&mut self, step: Step, ctx: &egui::Context) {
+        match step {
+            Step::Wait(seconds) => self.wait(Waiting::Until(Instant::now() + Duration::from_secs_f64(seconds.max(0.0)))),
+            Step::Idle => {
+                self.wait(Waiting::Idle);
+                return;
+            }
+            Step::Record => {
+                self.record();
+                println!("record: {}", if self.engine.is_recording() { "recording" } else { "NOT recording" });
+            }
+            Step::Pause => {
+                self.engine.toggle_pause();
+                println!("pause: {}", if self.engine.is_paused() { "paused" } else { "running" });
+            }
+            Step::Stop => {
+                let time = self.engine.recording_time().unwrap_or(0.0);
+                self.stop();
+                println!("stop: after {time:.2} s");
+            }
+            Step::Discard(restart) => {
+                self.discard_take(restart);
+                println!("discard: {}", if restart { "and record again" } else { "take thrown away" });
+            }
+            Step::Shot(path) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                self.wait(Waiting::Shot(path, 120));
+                return;
+            }
+            Step::Mode(mode) => {
+                self.mode = mode;
+                println!("mode: {mode:?}");
+            }
+            Step::Cut => {
+                let results = self.results.as_ref().map(|r| r.results.clone()).unwrap_or_default();
+                for r in &results {
+                    println!("take: {} ({:.2} s, {} dropped){}", r.path.display(), r.duration, r.dropped_frames, r.error.as_ref().map(|e| format!(" ERROR {e}")).unwrap_or_default());
+                }
+                if results.is_empty() {
+                    println!("cut: NO take to cut");
+                } else {
+                    self.import_take(&results);
+                    self.mode = Mode::Edit;
+                    println!("cut: {} file(s) to the timeline", results.len());
+                }
+            }
+            Step::Export(format) => {
+                self.editor.export.format = format;
+                crate::export_view::begin(self);
+                println!("export: {format:?} started");
+            }
+            Step::Select(kind) => match self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id) {
+                Some(id) => {
+                    self.selection = Selection::Node(id);
+                    println!("select: {kind:?}");
+                }
+                None => println!("select: NO {kind:?} in the project"),
+            },
+            Step::Add(kind) => {
+                let y = self.project.nodes.iter().map(|n| n.position[1] + mc_model::canvas::node_height(n.kind)).fold(40.0f64, f64::max);
+                let id = self.project.add_node(kind, None, [80.0, y + 32.0]);
+                self.selection = Selection::Node(id);
+                self.changed();
+                println!("add: {kind:?}");
+            }
+            Step::Choose => match self.selection {
+                Selection::Node(id) => {
+                    self.engine.choose_source_again(id);
+                    self.changed();
+                    println!("choose: asked the desktop again");
+                }
+                _ => println!("choose: NO node selected"),
+            },
+            Step::Delete => {
+                crate::canvas::delete_selection(self);
+                println!("delete: {} node(s) left", self.project.nodes.len());
+            }
+            Step::Layout(preset) => match self.live.output.or_else(|| self.project.nodes.iter().find(|n| n.kind.is_output()).map(|n| n.id)) {
+                Some(output) => {
+                    if let Some(node) = self.project.node_mut(output) {
+                        node.composition.apply(preset, None, false);
+                    }
+                    self.changed();
+                    println!("layout: {preset:?}");
+                }
+                None => println!("layout: NO output"),
+            },
+            Step::Compact(on) => self.show_compact = on,
+            Step::Shortcuts(on) => self.show_shortcuts = on,
+            Step::Enlarge(on) => self.program.enlarged = on,
+            Step::Template(template) => {
+                self.apply_template(template);
+                println!("template: {template:?}, {} nodes: {}", self.project.nodes.len(), self.project.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "));
+            }
+            Step::Status => {
+                for n in &self.project.nodes {
+                    if let Some(status) = self.engine.status(n.id) {
+                        let size = self.engine.hubs.latest(n.id).map(|f| f.size());
+                        println!("status: source “{}” {status:?}, {} pictures or blocks, picture {size:?}", n.name, self.engine.frame_count(n.id));
+                    }
+                }
+                println!("status: {:.1} s since the last input", crate::idle::seconds_since_input());
+                println!("status: kept awake through {}", crate::desktop::awake_through());
+                println!("status: virtual camera {:?}, engine {:?}", self.vcam.state(), self.engine.virtual_camera_status());
+                println!("status: recording {}, paused {}, time {:?}", self.engine.is_recording(), self.engine.is_paused(), self.engine.recording_time());
+            }
+            Step::Quit => {
+                self.report();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        // Let a frame or two pass, so what the step changed is drawn before the next one
+        if self.script.as_ref().is_some_and(|s| s.waiting.is_none()) {
+            self.wait(Waiting::Until(Instant::now() + Duration::from_millis(120)));
+        }
+    }
+
+    /// What there is at the end: the edit and the exports.
+    fn report(&self) {
+        let edit = &self.project.edit;
+        println!("edit: {:.2} s, {} media file(s)", mc_model::edit::seconds(edit.duration()), edit.media.len());
+        for path in &self.editor.export.exported {
+            let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            println!("exported: {} ({} kB)", path.display(), size / 1024);
+        }
+        if let crate::export_view::ExportStatus::Failed(message) = &self.editor.export.status {
+            println!("export: FAILED {message}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_are_read() {
+        let steps = parse("wait 1.5; record; pause;pause ; stop; idle; shot a b.png; cut; export hevc; select file-recorder; layout pip; compact off; quit").unwrap();
+        assert_eq!(steps[0], Step::Wait(1.5));
+        assert_eq!(steps[1], Step::Record);
+        assert_eq!(steps[6], Step::Shot(PathBuf::from("a b.png")));
+        assert_eq!(steps[8], Step::Export(ExportFormat::Hevc));
+        assert_eq!(steps[9], Step::Select(NodeKind::FileRecorder));
+        assert_eq!(steps[10], Step::Layout(LayoutPreset::PictureInPicture));
+        assert_eq!(steps[11], Step::Compact(false));
+        assert_eq!(steps.len(), 13);
+        assert!(parse("record; fly").unwrap_err().contains("fly"));
+        assert_eq!(parse("select screen; choose; delete").unwrap(), [Step::Select(NodeKind::Screen), Step::Choose, Step::Delete]);
+        assert!(parse("select toaster").is_err());
+        assert!(parse("wait soon").is_err());
+        assert_eq!(parse("  ;; ").unwrap().len(), 0);
+    }
+}

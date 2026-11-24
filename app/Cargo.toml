@@ -1,0 +1,31 @@
+[package]
+name = "multicorder"
+description = "Multicorder for Linux"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["captions"]
+captions = ["mc-engine/captions"]
+
+[dependencies]
+anyhow.workspace = true
+mc-model.workspace = true
+mc-engine.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+ashpd.workspace = true
+futures-util.workspace = true
+zbus.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+egui-phosphor = { version = "0.9", features = ["fill"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+ksni = "0.3"
+trash = "5"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

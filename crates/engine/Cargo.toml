@@ -1,0 +1,44 @@
+[package]
+name = "mc-engine"
+description = "Multicorder media engine on GStreamer: sources, compositing, mixing, recording"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+default = ["captions"]
+# Captions from speech (whisper.cpp, built from source: needs CMake and a C++ compiler).
+captions = ["dep:whisper-rs"]
+
+[dependencies]
+anyhow.workspace = true
+mc-model.workspace = true
+gstreamer.workspace = true
+gstreamer-app.workspace = true
+gstreamer-video.workspace = true
+gstreamer-webrtc = { version = "0.23", features = ["v1_22"] }
+gstreamer-sdp = "0.23"
+wgpu.workspace = true
+parking_lot.workspace = true
+pollster.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tokio.workspace = true
+ashpd.workspace = true
+zbus.workspace = true
+futures-util.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+deep-filter-rt = "0.2"
+ndarray = "0.17"
+tract-onnx = "0.23"
+whisper-rs = { version = "0.14", optional = true }
+ureq = { version = "2", features = ["json"] }
+
+[dev-dependencies]
+log = "0.4"
+png = "0.17"
+tungstenite = "0.24"
+base64 = "0.22"

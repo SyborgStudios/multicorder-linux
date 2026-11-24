@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Multicorder
+GenericName=Recording Studio
+GenericName[de]=Aufnahmestudio
+Comment=Record cameras, microphones, screens and guests into files, streams and a virtual camera
+Comment[de]=Kameras, Mikrofone, Bildschirme und Gäste in Dateien, Streams und eine virtuelle Kamera aufnehmen
+Exec=multicorder
+Icon=com.syborgstudios.multicorder
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=record;screen;camera;webcam;microphone;stream;podcast;screencast;video;edit;
+Keywords[de]=aufnehmen;bildschirm;kamera;webcam;mikrofon;stream;podcast;screencast;video;schnitt;
+StartupWMClass=com.syborgstudios.multicorder
+StartupNotify=true

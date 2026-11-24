@@ -1,0 +1,61 @@
+# Maintainer: Syborg Studios
+#
+# Builds Multicorder from the repository's main branch:
+#   cd packaging/arch && makepkg -si
+pkgname=multicorder-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Record cameras, microphones, screens and guests into files, streams and a virtual camera"
+arch=('x86_64' 'aarch64')
+url="https://github.com/SyborgStudios/multicorder-linux"
+# license=()  # to be set once the project's license is chosen
+depends=(
+  'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad'
+  'gst-plugin-pipewire' 'pipewire' 'libnice' 'glib-networking'
+  'xdg-desktop-portal' 'fontconfig' 'libxkbcommon' 'wayland'
+  'vulkan-icd-loader' 'gcc-libs' 'glibc' 'xdg-utils'
+)
+makedepends=('cargo' 'cmake' 'git')
+optdepends=(
+  'gst-plugin-va: record with the graphics card (Intel, AMD)'
+  'gst-plugins-ugly: H.264 on the CPU (x264) where the graphics card has no encoder'
+  'gst-libav: more formats in the editor, AAC without fdk-aac'
+  'pipewire-pulse: sample-exact audio capture'
+  'v4l2loopback-dkms: virtual camera for programs that do not use PipeWire (Zoom, Teams, Chrome)'
+  'gnome-keyring: keep stream keys (any Secret Service provider works)'
+  'xdg-desktop-portal-hyprland: screen capture and global shortcuts on Hyprland'
+  'xdg-desktop-portal-gnome: screen capture and global shortcuts on GNOME'
+  'xdg-desktop-portal-kde: screen capture and global shortcuts on KDE Plasma'
+)
+provides=('multicorder')
+conflicts=('multicorder')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd "$pkgname"
+  printf "%s.r%s.g%s" "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo build --frozen --release -p multicorder
+}
+
+check() {
+  cd "$pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release -p mc-model
+}
+
+package() {
+  cd "$pkgname"
+  DESTDIR="$pkgdir" PREFIX=/usr ./tools/install.sh
+}

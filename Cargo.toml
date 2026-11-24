@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = ["crates/model", "crates/engine", "app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+parking_lot = "0.12"
+pollster = "0.4"
+gstreamer = "0.23"
+gstreamer-app = "0.23"
+gstreamer-video = "0.23"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
+egui-wgpu = "0.31"
+wgpu = "24"
+# Desktop integration: portals (screen capture, global shortcuts, inhibit), D-Bus services.
+# One async runtime for all of it; the engine itself stays on plain threads.
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
+
+[workspace.dependencies.mc-model]
+path = "crates/model"
+
+[workspace.dependencies.mc-engine]
+path = "crates/engine"
+default-features = false
+
+# Function names stay in the binary for backtraces; full debug information would make it ten
+# times the size.
+[profile.release]
+debug = 0
+strip = "debuginfo"
+
+# Media code is far too slow unoptimised: keep dependencies fast in debug builds too.
+[profile.dev.package."*"]
+opt-level = 2

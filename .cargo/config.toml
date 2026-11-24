@@ -1,0 +1,4 @@
+[env]
+# Captions: whisper-rs-sys would otherwise generate its bindings with bindgen, which needs
+# libclang. The bindings it ships were generated on Linux and fit here.
+WHISPER_DONT_GENERATE_BINDINGS = "1"

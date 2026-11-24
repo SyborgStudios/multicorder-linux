@@ -1,0 +1,276 @@
+//! File output (Mac: `Engine/Recording/FileRecorderSink.swift`).
+//!
+//! `appsrc` (RGBA program picture) → the machine's best H.264/HEVC encoder → muxer, plus one
+//! `appsrc` (F32 48 kHz stereo) per audio track → AAC or PCM. MP4/M4A: `mp4mux`, MOV: `qtmux`, both
+//! writing fragments every 5 s (a crash costs the last seconds at most); WAV: `wavenc`.
+
+use crate::audio_timeline::CHANNELS;
+use crate::compositor::readback;
+use crate::encode::{self, RateControl};
+use crate::gpu::Gpu;
+use crate::output::{Sink, BLOCK};
+use crate::session::RecordingSession;
+use anyhow::{anyhow, bail, Result};
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use mc_model::settings::{AudioCodec, AudioTracks, FileRecorderSettings};
+use parking_lot::Mutex;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct RecordingResult {
+    pub output: Uuid,
+    pub output_name: String,
+    pub path: PathBuf,
+    pub duration: f64,
+    pub bytes: u64,
+    pub dropped_frames: u64,
+    pub error: Option<String>,
+    /// Gemeinsam für alle Dateien einer Aufnahme
+    pub take_id: Option<Uuid>,
+    /// Je Tonspur der Datei: die Eingänge, die darin gemischt sind
+    pub audio_track_sources: Vec<Vec<Uuid>>,
+    /// Je Tonspur: spielt sie im Schnitt (getrennte Spuren neben der Mischung nicht)
+    pub audio_track_enabled: Vec<bool>,
+}
+
+pub struct FileSink {
+    pub output: Uuid,
+    pub output_name: String,
+    pub path: PathBuf,
+    pipeline: gst::Pipeline,
+    video: Option<gst_app::AppSrc>,
+    /// Tonspuren: None = Mix, Some(id) = getrennte Spur eines Eingangs
+    audio: Vec<(Option<Uuid>, gst_app::AppSrc)>,
+    /// Alle Eingänge des Mischpults (in der Mischung)
+    stems: Vec<Uuid>,
+    session: Arc<RecordingSession>,
+    last_video: Mutex<Option<u64>>,
+    dropped: AtomicU64,
+    error: Mutex<Option<String>>,
+    max_time: Mutex<f64>,
+}
+
+impl FileSink {
+    /// `stems`: Eingänge in Mischpult-Reihenfolge mit Spurnamen.
+    pub fn new(
+        output: Uuid,
+        output_name: &str,
+        path: PathBuf,
+        settings: &FileRecorderSettings,
+        size: Option<(u32, u32)>,
+        stems: &[(Uuid, String)],
+        session: Arc<RecordingSession>,
+    ) -> Result<FileSink> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let tracks: Vec<(Option<Uuid>, String)> = match settings.audio_tracks {
+            AudioTracks::Mix => vec![(None, "Mix".into())],
+            AudioTracks::Separate => stems.iter().map(|(id, n)| (Some(*id), n.clone())).collect(),
+            AudioTracks::MixAndSeparate => {
+                let mut v = vec![(None, "Mix".to_string())];
+                v.extend(stems.iter().map(|(id, n)| (Some(*id), n.clone())));
+                v
+            }
+        };
+        let tracks = if stems.is_empty() { Vec::new() } else { tracks };
+        let mut desc = String::new();
+        let pcm = settings.audio_codec == AudioCodec::Pcm;
+        let muxer = match ext.as_str() {
+            "wav" => "wavenc name=mux".to_string(),
+            other => encode::recording_muxer(other == "mov").ok_or_else(|| anyhow!("No MP4 muxer installed (gst-plugins-good)"))?,
+        };
+        let fps = settings.frame_rate.max(1);
+        if let Some((w, h)) = size {
+            let enc = encode::video_encoder(settings.video_codec).ok_or_else(|| anyhow!("Kein Video-Encoder für {:?} gefunden", settings.video_codec))?;
+            let to_enc = encode::to_encoder(enc);
+            let parse = encode::parser(settings.video_codec);
+            desc += &format!(
+                "appsrc name=v format=time is-live=false do-timestamp=false block=false max-bytes=200000000 \
+                   caps=video/x-raw,format=RGBA,width={w},height={h},framerate={fps}/1,colorimetry=sRGB \
+                 ! queue max-size-time=3000000000 max-size-buffers=0 max-size-bytes=0 ! {to_enc} ! {enc} name=enc ! {parse} ! queue ! mux. "
+            );
+        }
+        for (i, _) in tracks.iter().enumerate() {
+            let enc = if pcm {
+                "audioconvert ! audio/x-raw,format=S24LE".to_string()
+            } else {
+                let aac = encode::aac_encoder().ok_or_else(|| anyhow!("Kein AAC-Encoder"))?;
+                format!("audioconvert ! {aac} name=aenc{i} ! aacparse")
+            };
+            desc += &format!(
+                "appsrc name=a{i} format=time is-live=false do-timestamp=false block=false max-bytes=50000000 \
+                   caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved,channel-mask=(bitmask)0x3 \
+                 ! queue max-size-time=3000000000 max-size-buffers=0 max-size-bytes=0 ! {enc} ! queue ! mux. "
+            );
+        }
+        if size.is_none() && tracks.is_empty() {
+            bail!("Nichts aufzunehmen");
+        }
+        desc += &format!("{muxer} ! filesink name=file async=false");
+        let pipeline = gst::parse::launch(&desc)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("keine Pipeline"))?;
+        // Set here rather than in the description: file names may hold quotes and spaces.
+        pipeline.by_name("file").unwrap().set_property("location", path.to_string_lossy().as_ref());
+        if let Some(enc) = pipeline.by_name("enc") {
+            encode::configure_video(&enc, settings.video_bitrate(), 2 * fps as u64, RateControl::Variable);
+        }
+        for i in 0..tracks.len() {
+            if let Some(a) = pipeline.by_name(&format!("aenc{i}")) {
+                encode::configure_aac(&a, 256_000);
+            }
+        }
+        let video = pipeline.by_name("v").map(|e| e.downcast::<gst_app::AppSrc>().unwrap());
+        let audio = tracks
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name))| {
+                let src = pipeline.by_name(&format!("a{i}")).unwrap().downcast::<gst_app::AppSrc>().unwrap();
+                // Spurname als Titel-Tag (MOV übernimmt ihn)
+                let mut tags = gst::TagList::new();
+                tags.get_mut().unwrap().add::<gst::tags::Title>(&name.as_str(), gst::TagMergeMode::Replace);
+                let pad = src.static_pad("src").unwrap();
+                let _ = pad.store_sticky_event(&gst::event::Tag::new(tags));
+                (*id, src)
+            })
+            .collect();
+        pipeline.set_state(gst::State::Playing)?;
+        Ok(FileSink {
+            output,
+            output_name: output_name.to_string(),
+            path,
+            pipeline,
+            video,
+            audio,
+            stems: stems.iter().map(|(id, _)| *id).collect(),
+            session,
+            last_video: Mutex::new(None),
+            dropped: AtomicU64::new(0),
+            error: Mutex::new(None),
+            max_time: Mutex::new(0.0),
+        })
+    }
+
+    fn note_time(&self, t: f64) {
+        let mut m = self.max_time.lock();
+        if t > *m {
+            *m = t;
+        }
+    }
+
+    /// Alle Spuren beenden und warten, bis die Datei abgeschlossen ist.
+    pub fn finish(&self) -> RecordingResult {
+        if let Some(v) = &self.video {
+            let _ = v.end_of_stream();
+        }
+        for (_, a) in &self.audio {
+            let _ = a.end_of_stream();
+        }
+        let bus = self.pipeline.bus().unwrap();
+        let msg = bus.timed_pop_filtered(gst::ClockTime::from_seconds(15), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        if let Some(m) = msg {
+            if let gst::MessageView::Error(e) = m.view() {
+                *self.error.lock() = Some(e.error().to_string());
+            }
+        } else {
+            *self.error.lock() = Some("Datei wurde nicht rechtzeitig abgeschlossen".into());
+        }
+        let _ = self.pipeline.set_state(gst::State::Null);
+        RecordingResult {
+            output: self.output,
+            output_name: self.output_name.clone(),
+            path: self.path.clone(),
+            duration: *self.max_time.lock(),
+            bytes: std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0),
+            dropped_frames: self.dropped.load(Ordering::Relaxed),
+            error: self.error.lock().clone(),
+            take_id: Some(self.session.take_id),
+            audio_track_sources: self.audio.iter().map(|(id, _)| match id {
+                Some(id) => vec![*id],
+                None => self.stems.clone(),
+            }).collect(),
+            audio_track_enabled: {
+                let has_mix = self.audio.iter().any(|(id, _)| id.is_none());
+                self.audio.iter().map(|(id, _)| id.is_none() || !has_mix).collect()
+            },
+        }
+    }
+
+    fn check_bus(&self) {
+        if let Some(m) = self.pipeline.bus().unwrap().pop_filtered(&[gst::MessageType::Error]) {
+            if let gst::MessageView::Error(e) = m.view() {
+                let mut err = self.error.lock();
+                if err.is_none() {
+                    *err = Some(e.error().to_string());
+                }
+            }
+        }
+    }
+}
+
+impl Sink for FileSink {
+    fn video(&self, gpu: &Gpu, texture: &Arc<wgpu::Texture>, time: f64) {
+        let Some(v) = &self.video else { return };
+        let Some(rel) = self.session.relative_time(time) else { return };
+        let mut pts = (rel * 1e9) as u64;
+        {
+            let mut last = self.last_video.lock();
+            if last.is_some_and(|l| pts <= l) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            // The first picture stands from the very start of the file. A fragmented file cannot
+            // say "this track begins a little later"; its tracks all begin at zero, and a picture
+            // stamped 20 ms in would pull every picture after it 20 ms ahead of the sound.
+            if last.is_none() {
+                pts = 0;
+            }
+            *last = Some(pts);
+        }
+        let pixels = readback(gpu, texture);
+        let mut buf = gst::Buffer::from_mut_slice(pixels);
+        buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
+        if v.push_buffer(buf).is_err() {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        self.note_time(rel);
+        self.check_bus();
+    }
+
+    fn audio(&self, index: i64, mix: &[f32], stems: &[(Uuid, Vec<f32>)]) {
+        if self.audio.is_empty() {
+            return;
+        }
+        let t = crate::clock::index_to_seconds(index);
+        let d = BLOCK as f64 / 48_000.0;
+        let Some((off, len, rel)) = self.session.recordable_segment(t, d) else { return };
+        let from = ((off * 48_000.0).round() as usize).min(BLOCK);
+        let count = ((len * 48_000.0).round() as usize).min(BLOCK - from);
+        if count == 0 {
+            return;
+        }
+        // Dateiposition in Samples, auf das Raster gerundet (±2 Samples schnappen ein)
+        let pts_samples = (rel * 48_000.0).round() as u64;
+        for (id, src) in &self.audio {
+            let data: &[f32] = match id {
+                None => mix,
+                Some(s) => match stems.iter().find(|(x, _)| x == s) {
+                    Some((_, d)) => d,
+                    None => continue,
+                },
+            };
+            let slice = &data[from * CHANNELS..(from + count) * CHANNELS];
+            let bytes: Vec<u8> = slice.iter().flat_map(|f| f.to_le_bytes()).collect();
+            let mut buf = gst::Buffer::from_mut_slice(bytes);
+            {
+                let b = buf.get_mut().unwrap();
+                b.set_pts(gst::ClockTime::from_nseconds(pts_samples * 1_000_000_000 / 48_000));
+                b.set_duration(gst::ClockTime::from_nseconds(count as u64 * 1_000_000_000 / 48_000));
+            }
+            let _ = src.push_buffer(buf);
+        }
+        self.note_time(rel + count as f64 / 48_000.0);
+    }
+}

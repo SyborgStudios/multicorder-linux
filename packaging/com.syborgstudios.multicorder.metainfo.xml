@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.syborgstudios.multicorder</id>
+  <name>Multicorder</name>
+  <summary>Record cameras, microphones, screens and guests at once</summary>
+  <summary xml:lang="de">Kameras, Mikrofone, Bildschirme und Gäste gleichzeitig aufnehmen</summary>
+  <developer id="com.syborgstudios">
+    <name>Syborg Studios</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <description>
+    <p>
+      Multicorder routes every input – cameras, microphones, screens, windows, system audio and
+      guests who join by link in their browser – into outputs: files, a live stream and a virtual
+      camera for video calls. One record, pause and stop button drives all outputs in sync.
+    </p>
+    <p>
+      Sources and outputs are nodes on a canvas, connected by cables. Each output arranges its
+      pictures (full screen, side by side, picture in picture, grid, presentation) and has its own
+      mixer. Recordings can be cut, titled and exported in the built-in editor.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.syborgstudios.multicorder.desktop</launchable>
+  <url type="homepage">https://multicorder.net</url>
+  <provides>
+    <binary>multicorder</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Recorder</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

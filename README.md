@@ -1,0 +1,220 @@
+# Multicorder for Linux
+
+Multicorder routes every input – cameras, microphones, screens, windows, system audio and guests
+who join by link in their browser – into outputs: files, a live stream and a virtual camera for
+video calls. Sources and outputs are nodes on a canvas, connected by cables. One record, pause and
+stop button drives all outputs in sync.
+
+This is the Linux version of the Mac app, which is the reference for how everything behaves. It
+is written in Rust on GStreamer, wgpu and egui.
+
+## What it does
+
+- **Canvas:** drag sources from the library and connect them to outputs with cables. Every node
+  shows a live preview and levels. Re-plug cables, switch effects on and off, rearrange the whole
+  graph along its cables with one click (undo with Ctrl+Z).
+- **Sources:** cameras, microphones, screens, single windows, system audio, a test picture and a
+  test tone for setting up and checking sync.
+- **Outputs:**
+  - *File:* H.264 or HEVC with AAC or PCM, as MP4, MOV, M4A or WAV; landscape 16:9 or portrait
+    9:16. Sound as a mix, as separate tracks per input, or both. Every project gets its own folder.
+  - *Livestream:* Twitch, YouTube or your own RTMP(S) server. Reconnects by itself; if the upload
+    is too slow, pictures are dropped instead of falling behind, the sound keeps running.
+  - *Virtual camera:* the program picture as a camera in other apps.
+- **Live panel:** program monitor in which layers are moved and scaled directly; arrangements
+  (full screen, side by side, picture in picture, grid, presentation) with animated changes;
+  saved scenes; crop, corners, spacing, background. Fill or fit per picture – windows keep their
+  shape and follow when they are resized.
+- **Mixer:** fader, mute, solo, pan and levels per input, master, monitoring on headphones.
+- **Effects:** background blur or replacement (person segmentation on this machine), mirror,
+  filter looks, logo, text; *Clear Voice* (noise removal, rumble filter, levelling) with its delay
+  compensated, so recordings stay in sync.
+- **Guests by link:** a guest opens a link in the browser – no app – and joins with camera,
+  microphone and optionally a shared screen (WebRTC, direct and encrypted). They get their own
+  mix without their own voice, and their own arranged picture.
+- **Smart Cut:** outputs arrange themselves by who speaks and which window is being worked in;
+  the same is logged while recording and turned into a rough cut in the editor.
+- **Editor:** takes land on a timeline with video and audio tracks, scenes, transitions, titles
+  and effects; captions from speech (whisper.cpp, on this machine); undo for everything.
+- **Export:** H.264 or HEVC in 720p to 4K, or sound only as AAC or WAV, with loudness
+  normalisation for podcasts (−16 LUFS) and streaming (−14 LUFS) and an SRT file for captions.
+- **Compact mode:** a small floating control, a tray symbol, and global shortcuts that work while
+  another app is in front.
+- **Robust:** files are written in fragments of five seconds, so a crash costs the last seconds
+  at most and what is on disk plays in any player. Devices reconnect after being unplugged. The
+  machine is kept awake while recording.
+- English and German.
+
+## Requirements
+
+A Wayland desktop with PipeWire and xdg-desktop-portal (any current GNOME, KDE Plasma, Hyprland,
+Sway …), a graphics card with Vulkan, and GStreamer with the plugin sets below. Developed and
+tested on Arch Linux (Hyprland, GStreamer 1.28, PipeWire 1.6, Intel graphics); GStreamer 1.22 is
+the oldest that has everything used here.
+
+Without Vulkan the app draws with OpenGL, which needs XWayland (it switches to it by itself).
+
+| For | Arch Linux | Debian / Ubuntu | Fedora |
+|---|---|---|---|
+| Base, Opus | `gst-plugins-base` | `gstreamer1.0-plugins-base` | `gstreamer1-plugins-base` |
+| MP4/MOV, V4L2, PulseAudio, RTP, VP8 | `gst-plugins-good` | `gstreamer1.0-plugins-good` `gstreamer1.0-pulseaudio` | `gstreamer1-plugins-good` |
+| AAC, RTMP, WebRTC | `gst-plugins-bad` | `gstreamer1.0-plugins-bad` | `gstreamer1-plugins-bad-free` |
+| PipeWire (cameras, screens) | `gst-plugin-pipewire` | `gstreamer1.0-pipewire` | `pipewire-gstreamer` |
+| Guests (ICE), streams over TLS | `libnice` `glib-networking` | `gstreamer1.0-nice` `glib-networking` | `libnice-gstreamer1` `glib-networking` |
+| Hardware encoding (Intel, AMD) | `gst-plugin-va` | in `gstreamer1.0-plugins-bad` | in `gstreamer1-plugins-bad-free` |
+| H.264 on the CPU | `gst-plugins-ugly` | `gstreamer1.0-plugins-ugly` | from RPM Fusion |
+| More formats in the editor | `gst-libav` | `gstreamer1.0-libav` | from RPM Fusion |
+
+The Arch names are the ones tested; the others are the usual equivalents. On Arch Linux, all at
+once:
+
+```sh
+sudo pacman -S --needed gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly \
+    gst-libav gst-plugin-va gst-plugin-pipewire libnice glib-networking xdg-desktop-portal
+```
+
+If pacman answers `target not found` for every one of them, it has no package lists yet (a
+freshly installed system): `sudo pacman -Syu --needed …` fetches them first.
+
+`multicorder --selftest` tells what is missing, and so does a notice when the app starts.
+
+## Building
+
+Rust (stable), CMake and a C++ compiler – the latter two build whisper.cpp for the captions.
+
+```sh
+cargo build --release              # the app: target/release/multicorder
+cargo test                         # model, engine and app tests
+./target/release/multicorder --selftest
+```
+
+Without CMake, leave the captions out: `cargo build --release --no-default-features`.
+
+Install for the current user (launcher entry and icon included), or system-wide:
+
+```sh
+PREFIX="$HOME/.local" ./tools/install.sh
+sudo ./tools/install.sh            # into /usr/local
+```
+
+An Arch package builds with `packaging/arch/PKGBUILD`.
+
+## Things that work differently on Linux
+
+**Screens and windows.** Under Wayland a program can neither list screens and windows nor capture
+one by itself. The library therefore has one entry *Screen …* and one *Window …*; adding one opens
+the desktop's own picker. The choice is remembered per node (a restore token in
+`~/.local/state/multicorder`), so reopening a project brings the same screen back without asking.
+*Choose Another …* in the inspector asks again. If you stop the sharing from the desktop's
+indicator, Multicorder does not start it again by itself. Two things particular to Hyprland: its
+picker stays open if you delete the node while it is showing (dismiss it with Esc), and when a
+captured window is closed its last picture stays, because the portal does not report the end –
+choose another window.
+
+**Virtual camera.** Programs that take cameras from PipeWire (Firefox, OBS, GNOME apps) see
+*Multicorder Camera* without any setup. For everything else (Zoom, Teams, Chrome) Linux needs the
+kernel module v4l2loopback: install it (`v4l2loopback-dkms` on Arch and Debian) and press *Set Up
+for All Programs* in the inspector of the virtual camera node – the desktop asks for administrator
+rights – or load it yourself:
+
+```sh
+sudo modprobe v4l2loopback devices=1 video_nr=42 'card_label=Multicorder Camera' exclusive_caps=1
+```
+
+**Global shortcuts** go through the desktop's GlobalShortcuts portal, which only serves installed
+programs: the desktop entry has to be there (`tools/install.sh`). KDE and GNOME then ask you to
+confirm the keys (Ctrl+Alt+Shift+R record/stop, +P pause, +1–5 arrangement). Hyprland wants them
+bound in its configuration to the names `hyprctl globalshortcuts` lists:
+
+```
+com.syborgstudios.multicorder:record-stop   :pause   :layout-1 … :layout-5
+```
+
+with its `global` dispatcher – `bind = CTRL ALT SHIFT, R, global, com.syborgstudios.multicorder:record-stop`
+in a hyprlang configuration, `hl.bind("CTRL + ALT + SHIFT + R", hl.dsp.global("com.syborgstudios.multicorder:record-stop"))`
+in a Lua one.
+
+**Windows that stay on top.** Wayland gives programs no say in that. For the mini control
+(“Multicorder – Mini Control”) and the floating program picture, use a window rule of your
+compositor that floats and pins them; all of Multicorder's windows carry the app id
+`com.syborgstudios.multicorder`.
+
+**Stream keys** are kept in the desktop keyring (Secret Service: GNOME Keyring, KWallet,
+KeePassXC), never in the project file. Without a keyring a key lasts until Multicorder quits.
+
+**Smart Cut** needs to know which captured window you are working in. Wayland tells a program
+neither that nor which window a capture shows, so Multicorder infers it: while you type or move
+the mouse, the captured window that is changing is the one in use.
+
+**System audio** is captured from the monitor of an output device. It contains everything that
+device plays – including Multicorder's own headphone monitoring, if that goes to the same device.
+
+## Not there yet
+
+- Hosting audio plug-ins and instruments (the Mac's music rack with Audio Units and VST3).
+- ProRes recording and export.
+- Capture of screens and windows under X11 (everything else works there).
+- A list of screens and windows in the library, and Smart Cut knowing the focused window for
+  certain: both need more than the portal offers (compositor-specific protocols).
+- Pictures travel through system memory: screens are uploaded to the graphics card, the program
+  picture is read back and converted for the encoder on the CPU. Recording a 1080p screen with
+  camera and microphone takes about a third of a four-core laptop-class CPU. Converting on the
+  graphics card and zero-copy capture (DMA-BUF) would cut that down.
+- The graphics card's encoders (VA-API) do not write the colour description into the video
+  stream. It is in the file (MP4, MOV) and the data is BT.709, which is what players assume for
+  HD anyway.
+
+How each feature was checked on Linux, with the numbers, is in [docs/verification.md](docs/verification.md).
+
+## How it is built
+
+```
+crates/model     the project: nodes, cables, arrangements, scenes, mixer, edit timeline, Smart Cut
+                 – no media code, tested on its own
+crates/engine    media: one small GStreamer pipeline per source on a shared clock, pictures as GPU
+                 textures in hubs, sound in timelines by sample position; compositor (wgpu) and
+                 mixer in Rust; outputs fed through appsrc into encoders and muxers
+  src/platform   the Linux desktop: portals, keyring, fonts, folders
+app              the interface (egui), sharing the engine's wgpu device so previews need no copy
+packaging        desktop entry, icons, AppStream metadata, PKGBUILD
+```
+
+Why not one big GStreamer pipeline: cables can be re-plugged live without restarting anything,
+every node has its own preview, a failing device stays a problem of its own source, and mixer,
+timing and delay compensation work exactly as on the Mac.
+
+Timing: everything runs on the monotonic system clock. Sound is written at the sample position of
+its capture time on a common time axis, clock drift between devices is corrected inaudibly. All
+files of a recording share one session, so start, pause and stop are the same instant for each.
+An output draws at its frame rate by its own clock – unless it shows other outputs (the stream
+of what the file records): then it draws when each of them has a new picture, so that every
+picture arrives exactly once.
+
+Headless trial runs of the engine live in `crates/engine/examples` (`record`, `formats`,
+`sources`, `compose`, `effects`, `voice`, `loopback`, `stream`, `chain`, `guest`, `vcam`,
+`edit_export`, `transcribe` …); `gpu_info` shows what the graphics driver offers. The app itself can be driven
+by a script for end-to-end checks and pictures of each state:
+
+```sh
+multicorder --demo --script "wait 2; record; wait 3; stop; idle; cut; idle; export h264; idle; shot edit.png; quit"
+```
+
+Screen and window capture can be tried without anyone answering the share dialog, on a throwaway
+desktop (a nested Hyprland with its own session bus and portal, whose picker is answered by a
+script; it does not touch the real desktop's portal):
+
+```sh
+tools/capture-sandbox.sh tools/capture-test.sh
+```
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `MULTICORDER_LANG=en\|de` | language of the interface (default: the desktop's) |
+| `MULTICORDER_AUDIO=pulse\|pipewire\|auto` | how sound is captured and played |
+| `MULTICORDER_H264_ENCODER`, `MULTICORDER_HEVC_ENCODER` | encoder to use, e.g. `x264enc` |
+| `MULTICORDER_SOFTWARE_DECODE=1` | do not use the graphics card for decoding in the editor |
+| `MULTICORDER_TEST_SCREEN=<PipeWire node>` | for tests: screen and window sources read this node instead of asking the desktop |
+| `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
+| `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
