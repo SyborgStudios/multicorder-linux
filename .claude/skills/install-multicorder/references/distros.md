@@ -12,7 +12,8 @@ explaining a choice to the user.
 | | How |
 |---|---|
 | Arch Linux (and what derives from it) | installed, built and run on a real machine |
-| Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | every needed file (plugin, `.pc` file, tool) looked up in the distribution's own index of which package holds which file, November 2026. **The build itself was not run there.** |
+| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container, November 2026: `tools/install-deps.sh --run` installed the packages, and `tools/check-system.sh` then found everything to build and, to run, an H.264 encoder (x264; OpenH264 on Fedora and openSUSE), an AAC encoder and software Vulkan. The build was started (some 200 crates compiled without an error) and stopped before the end. **The program was never run there.** |
+| Debian 12 | every needed file (plugin, `.pc` file, tool) looked up in its own index of which package holds which file. Nothing was installed or built. |
 | Everything else | not at all |
 
 So on anything but Arch, treat the list as a well-founded starting point and

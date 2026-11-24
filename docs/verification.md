@@ -188,13 +188,20 @@ screen: camera, four microphones and test signals in 0.11 cores.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
   NVIDIA).
 - The Arch package build (`packaging/arch/PKGBUILD` builds from the repository's remote).
-- **Building and running on any distribution but Arch.** The package names that
-  `tools/install-deps.sh` uses for Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 45 and
-  openSUSE Tumbleweed were looked up file by file in each distribution's own package index
-  (every plugin, `.pc` file and tool the build and the program need), which also gave the
-  versions: GStreamer 1.22 to 1.28, and a Rust that is too old on Debian and Ubuntu. Nothing was
-  compiled or started there: the test containers this would have taken could not be set up from
-  the session the work was done in.
+- **A finished build, and the program running, on any distribution but Arch.** What there is:
+  in containers of Debian 13, Ubuntu 24.04 and 26.04, Fedora 45 and openSUSE Tumbleweed,
+  `tools/install-deps.sh --run` installed its packages, and `tools/check-system.sh` then found
+  everything the build needs (Rust 1.99 or 1.100, GStreamer 1.24 to 1.28) and, of what running
+  needs, everything a container can have: an H.264 encoder (x264; OpenH264 on Fedora and
+  openSUSE), an AAC encoder, Vulkan drawn by the CPU. The build was started on each and stopped
+  before the end, with 186 to 272 crates compiled and no error; the selftest never ran. On
+  Debian 12 the script failed – it took the name `rustup`, which Debian 12 knows without having
+  the package, for something installable; that is corrected, and not tried again. Its package
+  names come from the distribution's index of which package holds which file.
+- **The Flatpak** (`packaging/flatpak`): its first build was stopped part-way, 119 crates in
+  and without an error. The runtime turned out to have what is needed – Rust 1.98, and of
+  GStreamer everything the program uses, x264 and an AAC encoder included. The program has
+  never run inside the sandbox.
 
 ## What testing changed
 

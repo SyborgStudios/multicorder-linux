@@ -12,9 +12,10 @@
 # says what is needed by what it is, so that the packages can be looked up
 # (tools/check-system.sh then shows what is still missing).
 #
-# The package names for Arch were tried on a real machine. Those for Debian 12 and 13, Ubuntu
-# 24.04 and 26.04, Fedora 45 and openSUSE Tumbleweed were taken from each distribution's own
-# index of which package holds which file.
+# The package names for Arch were tried on a real machine. Those for Debian 13, Ubuntu 24.04 and
+# 26.04, Fedora 45 and openSUSE Tumbleweed were installed by this script in containers, after
+# which tools/check-system.sh found everything the build needs; the build itself was not run to
+# the end there. Debian 12 was only looked up in its package index.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -124,7 +125,8 @@ arch)
     ;;
 debian)
     packages="build-essential cmake pkg-config git curl libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-pipewire gstreamer1.0-nice glib-networking pipewire xdg-desktop-portal fontconfig xdg-utils libvulkan1 mesa-vulkan-drivers"
-    available() { apt-cache show "$1" > /dev/null 2>&1; }
+    # (a name alone is not enough: Debian 12 knows "rustup" without having a package to install)
+    available() { apt-cache policy "$1" 2> /dev/null | grep -q 'Candidate: [^(]'; }
     # Ubuntu 26.04 moved the VA-API plugin (hardware encoding) into a package of its own
     if available gstreamer1.0-plugins-extra; then packages="$packages gstreamer1.0-plugins-extra"; fi
     case "$portal" in gnome | kde | wlr | hyprland | cosmic) available "xdg-desktop-portal-$portal" && packages="$packages xdg-desktop-portal-$portal" ;; esac

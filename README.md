@@ -101,7 +101,8 @@ How far each distribution was tried:
 | | |
 |---|---|
 | Arch Linux and derivatives | installed, built and run on a real machine |
-| Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | package names taken from each distribution's own index of which package holds which file; the build was not run there |
+| Debian 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | in a container: the script installed the packages, and the check then found everything the build needs and an H.264 and an AAC encoder to run with. The build was started and stopped before the end; the program was not run there |
+| Debian 12 | package names taken from its own index of which package holds which file; nothing was installed or built |
 | Everything else | not tried – `tools/check-system.sh` tells what is missing |
 
 The names package by package, what differs between distributions (Rust, H.264 encoders) and

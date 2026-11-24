@@ -1,5 +1,10 @@
 # Multicorder as a Flatpak: one file that installs on any distribution.
 #
+# A start, not a finished package: this has not been built to the end yet, and the program has
+# never been run inside the sandbox. What is known: the 26.08 runtime's Rust is new enough, and
+# its GStreamer has everything the program uses, x264 and an AAC encoder included (the graphics
+# card's encoder shows up only on a machine that has one).
+#
 #   flatpak-builder --user --install --install-deps-from=flathub --force-clean build \
 #       packaging/flatpak/com.syborgstudios.multicorder.yml
 #
