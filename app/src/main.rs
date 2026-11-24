@@ -178,6 +178,7 @@ fn main() -> anyhow::Result<()> {
 fn selftest() -> anyhow::Result<()> {
     use mc_model::{Media, NodeKind, Project};
     use std::time::Duration;
+    use mc_model::i18n::tr;
     let mut report = String::new();
     let mut engine = mc_engine::engine::Engine::new()?;
     report += &format!("Graphics: {}\n", engine.gpu.description());
@@ -195,7 +196,7 @@ fn selftest() -> anyhow::Result<()> {
         anyhow::bail!("the recording test cannot run without these plugins");
     }
     let folder = std::env::temp_dir().join("multicorder-selftest");
-    let mut p = Project::new("Selbsttest");
+    let mut p = Project::new(tr("Selbsttest", "Selftest"));
     let pattern = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);
     let tone = p.add_node(NodeKind::TestTone, None, [0.0, 0.0]);
     let file = p.add_node(NodeKind::FileRecorder, None, [0.0, 0.0]);
@@ -212,13 +213,16 @@ fn selftest() -> anyhow::Result<()> {
     std::thread::sleep(Duration::from_secs(3));
     let (results, errors) = engine.stop_recording();
     for e in &errors {
-        report += &format!("Fehler: {e}\n");
+        report += &format!("Error: {e}\n");
     }
     for r in &results {
-        report += &format!("{} ({:.2} s, {} dropped) {:?}\n", r.path.display(), r.duration, r.dropped_frames, r.error);
+        report += &format!("{} ({:.2} s, {} dropped)\n", r.path.display(), r.duration, r.dropped_frames);
+        if let Some(e) = &r.error {
+            report += &format!("Error: {e}\n");
+        }
         match mc_engine::sync_check::run(&r.path) {
             Ok(text) => report += &text,
-            Err(e) => report += &format!("Messung: {e:#}\n"),
+            Err(e) => report += &format!("Measuring: {e:#}\n"),
         }
     }
     let path = std::env::temp_dir().join("multicorder-selftest.txt");

@@ -5,6 +5,8 @@ members = ["crates/model", "crates/engine", "app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+# The oldest Rust that builds this (a dependency asks for it); tools/check-system.sh reads it here
+rust-version = "1.96"
 license = "GPL-3.0-or-later"
 authors = ["Simon Meyborg"]
 publish = false

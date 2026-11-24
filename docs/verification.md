@@ -152,6 +152,18 @@ With a PipeWire video stream standing in for the picked screen (`MULTICORDER_TES
 1080p and 1440p, held to the wanted 30 pictures per second from a 60 fps stream; pixel orders
 BGRx, RGBx and BGRA arrive with their colours in place and opaque.
 
+### Installing
+
+A coding agent that had seen nothing of this work was given a clean copy of the repository and
+the sentence "install Multicorder", and followed the skill in `.claude/skills/install-multicorder`:
+system check, build (about 11 minutes on four cores with the crates already downloaded,
+`target/` 1.7 GB), selftest (H.264 on the graphics card, 0 dropped, +0 / +1 / +1 ms), install
+into a folder of its own, uninstall. Its first build failed on a `cmake` that was on `PATH` but
+did not run – a version manager's stand-in – which the system check had called present. What it
+found is fixed: the check starts every tool, the install script on Arch names only the packages
+that are missing, removal leaves nothing behind, the launcher entry carries the full path, and
+the selftest's report follows the desktop's language instead of always being German.
+
 ### Load
 
 Screen (1080p, 30 fps) with camera and microphone, previewed and recorded as 1080p30 H.264: about
@@ -176,6 +188,13 @@ screen: camera, four microphones and test signals in 0.11 cores.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
   NVIDIA).
 - The Arch package build (`packaging/arch/PKGBUILD` builds from the repository's remote).
+- **Building and running on any distribution but Arch.** The package names that
+  `tools/install-deps.sh` uses for Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 45 and
+  openSUSE Tumbleweed were looked up file by file in each distribution's own package index
+  (every plugin, `.pc` file and tool the build and the program need), which also gave the
+  versions: GStreamer 1.22 to 1.28, and a Rust that is too old on Debian and Ubuntu. Nothing was
+  compiled or started there: the test containers this would have taken could not be set up from
+  the session the work was done in.
 
 ## What testing changed
 

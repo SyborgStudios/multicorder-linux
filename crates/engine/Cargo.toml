@@ -3,6 +3,7 @@ name = "mc-engine"
 description = "Multicorder media engine on GStreamer: sources, compositing, mixing, recording"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true

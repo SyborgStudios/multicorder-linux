@@ -50,56 +50,79 @@ Free software under the GNU General Public License, version 3 or later – see [
 ## Requirements
 
 A Wayland desktop with PipeWire and xdg-desktop-portal (any current GNOME, KDE Plasma, Hyprland,
-Sway …), a graphics card with Vulkan, and GStreamer with the plugin sets below. Developed and
-tested on Arch Linux (Hyprland, GStreamer 1.28, PipeWire 1.6, Intel graphics); GStreamer 1.22 is
-the oldest that has everything used here.
+Sway …), a graphics card with Vulkan, and GStreamer 1.22 or newer with its usual plugin sets.
+Developed and tested on Arch Linux (Hyprland, GStreamer 1.28, PipeWire 1.6, Intel graphics).
 
 Without Vulkan the app draws with OpenGL, which needs XWayland (it switches to it by itself).
+Under X11 everything works except capturing screens and windows.
 
-| For | Arch Linux | Debian / Ubuntu | Fedora |
-|---|---|---|---|
-| Base, Opus | `gst-plugins-base` | `gstreamer1.0-plugins-base` | `gstreamer1-plugins-base` |
-| MP4/MOV, V4L2, PulseAudio, RTP, VP8 | `gst-plugins-good` | `gstreamer1.0-plugins-good` `gstreamer1.0-pulseaudio` | `gstreamer1-plugins-good` |
-| AAC, RTMP, WebRTC | `gst-plugins-bad` | `gstreamer1.0-plugins-bad` | `gstreamer1-plugins-bad-free` |
-| PipeWire (cameras, screens) | `gst-plugin-pipewire` | `gstreamer1.0-pipewire` | `pipewire-gstreamer` |
-| Guests (ICE), streams over TLS | `libnice` `glib-networking` | `gstreamer1.0-nice` `glib-networking` | `libnice-gstreamer1` `glib-networking` |
-| Hardware encoding (Intel, AMD) | `gst-plugin-va` | in `gstreamer1.0-plugins-bad` | in `gstreamer1-plugins-bad-free` |
-| H.264 on the CPU | `gst-plugins-ugly` | `gstreamer1.0-plugins-ugly` | from RPM Fusion |
-| More formats in the editor | `gst-libav` | `gstreamer1.0-libav` | from RPM Fusion |
+## Installing
 
-The Arch names are the ones tested; the others are the usual equivalents. On Arch Linux, all at
-once:
+There is no package to download yet: Multicorder is built from source on your machine. That is
+a handful of commands – or one sentence to an AI coding agent.
+
+### With an AI coding agent
+
+The repository carries a skill for coding agents, [`.claude/skills/install-multicorder`](.claude/skills/install-multicorder/SKILL.md).
+It tells the agent how to install Multicorder on whatever distribution it finds itself on: look
+at what the system has, get the right packages (showing you the command first – anything that
+needs your password you run yourself), build, install, and prove the result with the selftest.
+With [Claude Code](https://claude.com/claude-code):
 
 ```sh
-sudo pacman -S --needed gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly \
-    gst-libav gst-plugin-va gst-plugin-pipewire libnice glib-networking xdg-desktop-portal
+git clone https://github.com/SyborgStudios/multicorder-linux.git
+cd multicorder-linux
+claude "install Multicorder"
 ```
 
-If pacman answers `target not found` for every one of them, it has no package lists yet (a
-freshly installed system): `sudo pacman -Syu --needed …` fetches them first.
+The same skill updates and removes it (“update Multicorder”, “uninstall Multicorder”) and knows
+what to look at when something does not work afterwards (“screen capture does nothing”, “Zoom
+does not see the virtual camera”). Other agents that use skills can take the same folder; any
+agent can simply be told to follow `.claude/skills/install-multicorder/SKILL.md`.
 
-`multicorder --selftest` tells what is missing, and so does a notice when the app starts.
-
-## Building
-
-Rust (stable), CMake and a C++ compiler – the latter two build whisper.cpp for the captions.
+### By hand
 
 ```sh
-cargo build --release              # the app: target/release/multicorder
-cargo test                         # model, engine and app tests
+tools/check-system.sh        # what is there and what is missing – changes nothing
+tools/install-deps.sh        # prints the package command for your distribution (--run runs it)
+cargo build --release        # about ten minutes on a four-core laptop the first time
 ./target/release/multicorder --selftest
+PREFIX="$HOME/.local" ./tools/install.sh     # for you alone – or: sudo ./tools/install.sh
 ```
 
-Without CMake, leave the captions out: `cargo build --release --no-default-features`.
+`tools/install-deps.sh` knows Arch, Debian and Ubuntu, Fedora, openSUSE and what derives from
+them; on anything else it lists what is needed by what it is. `--optional` adds what is not
+strictly needed: x264, the kernel module for the virtual camera, and so on. The build needs
+Rust 1.96 or newer, which Debian and Ubuntu do not ship – the script gets it through `rustup`
+there.
 
-Install for the current user (launcher entry and icon included), or system-wide:
+How far each distribution was tried:
+
+| | |
+|---|---|
+| Arch Linux and derivatives | installed, built and run on a real machine |
+| Debian 12 and 13, Ubuntu 24.04 and 26.04, Fedora 45, openSUSE Tumbleweed | package names taken from each distribution's own index of which package holds which file; the build was not run there |
+| Everything else | not tried – `tools/check-system.sh` tells what is missing |
+
+The names package by package, what differs between distributions (Rust, H.264 encoders) and
+what to do on immutable systems or NixOS are in the skill's
+[notes on distributions](.claude/skills/install-multicorder/references/distros.md); build errors
+and problems after installing in its [troubleshooting list](.claude/skills/install-multicorder/references/troubleshooting.md).
+If a package name is wrong on your system, please open an issue.
+
+`multicorder --selftest` records six seconds of test signals and measures picture against sound;
+it also says which GStreamer plugins are missing, as does a notice when the app starts.
+
+### More
 
 ```sh
-PREFIX="$HOME/.local" ./tools/install.sh
-sudo ./tools/install.sh            # into /usr/local
+cargo test                                      # model, engine and app tests
+cargo build --release --no-default-features    # without captions (needs no CMake)
+./tools/install.sh --uninstall                  # remove again (same PREFIX as when installing)
 ```
 
-An Arch package builds with `packaging/arch/PKGBUILD`.
+`packaging/arch/PKGBUILD` is the start of an Arch package (`makepkg -si` in that folder builds
+from this repository's main branch).
 
 ## Things that work differently on Linux
 

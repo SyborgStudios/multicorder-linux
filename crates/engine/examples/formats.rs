@@ -42,16 +42,12 @@ const SYNC_LIMIT_MS: f64 = 12.0;
 /// The left and the right half of the picture, each against the sound (the test picture fills
 /// both; side by side, they are two pictures).
 fn measure(path: &std::path::Path) -> Option<[Sync; 2]> {
-    let text = mc_engine::sync_check::run(path).ok()?;
+    let (_, offsets) = mc_engine::sync_check::measure(path).ok()?;
     let half = |name: &str| -> Option<Sync> {
-        let line = text.lines().find(|l| l.contains("Median") && l.contains(name))?;
-        let number = |key: &str| -> Option<f64> {
-            let rest = &line[line.find(key)? + key.len()..];
-            rest.split([',', ')']).next()?.trim().parse().ok()
-        };
-        Some(Sync { min: number("min ")?, max: number("max ")?, events: number("n=")? as usize })
+        let o = offsets.iter().find(|o| o.a == name && o.b == "Mikrofon")?;
+        Some(Sync { min: o.min, max: o.max, events: o.events })
     };
-    let halves = [half("Bildschirm − Mikrofon")?, half("Kamera     − Mikrofon")?];
+    let halves = [half("Bildschirm")?, half("Kamera")?];
     let show = |s: &Sync| format!("{:+.0} to {:+.0} ms, {} flashes", s.min, s.max, s.events);
     println!("      sync: left {} | right {}", show(&halves[0]), show(&halves[1]));
     Some(halves)
@@ -246,7 +242,7 @@ fn main() -> anyhow::Result<()> {
 
     println!();
     if failed.is_empty() {
-        println!("all {ran} cases passed");
+        println!("{ran} of {ran} case(s) passed");
         Ok(())
     } else {
         anyhow::bail!("failed: {failed:?}")

@@ -6,6 +6,7 @@
 //! 30 % des Maximums, höchstens einer pro 0,5 s. Spuren: 1. Ton = Mikrofon, 2. = Systemton.
 //! Ausgegeben wird der Versatz je Paar (positiv = erstes kommt später in der Datei).
 
+use mc_model::i18n::tr;
 use anyhow::{bail, Result};
 use gstreamer as gst;
 use gstreamer::prelude::*;
@@ -56,11 +57,43 @@ pub fn tracks_file(media: &Path) -> std::path::PathBuf {
     s.into()
 }
 
+/// One pair of the comparison: where `a`'s flashes or beeps lie against `b`'s, in milliseconds.
+/// `a` and `b` are `"Bildschirm"` (the picture's left half, or all of it), `"Kamera"` (its right
+/// half), `"Mikrofon"` and `"Systemton"` (the sound tracks) – whatever the report's language.
+#[derive(Clone, Debug)]
+pub struct Offset {
+    pub a: &'static str,
+    pub b: &'static str,
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    pub events: usize,
+}
+
+/// The name of a series in the report's language.
+fn shown(name: &str) -> &str {
+    match name {
+        "Bildschirm" => tr("Bildschirm", "Screen"),
+        "Kamera" => tr("Kamera", "Camera"),
+        "Mikrofon" => tr("Mikrofon", "Microphone"),
+        "Systemton" => tr("Systemton", "System audio"),
+        "Ton" => tr("Ton", "Sound"),
+        other => other,
+    }
+}
+
+/// The report as text.
 pub fn run(file: &Path) -> Result<String> {
+    measure(file).map(|(text, _)| text)
+}
+
+/// The report as text, and its comparisons as numbers.
+pub fn measure(file: &Path) -> Result<(String, Vec<Offset>)> {
     use std::fmt::Write as _;
     let mut out = String::new();
+    let mut offsets = Vec::new();
     if !file.exists() {
-        bail!("{} gibt es nicht", file.display());
+        bail!("{} {}", file.display(), tr("gibt es nicht", "does not exist"));
     }
     // Spurbelegung vom Recorder; ohne Datei: Kamera rechts, Mikrofon, Systemton.
     let layout = std::fs::read_to_string(tracks_file(file)).unwrap_or_default();
@@ -109,9 +142,13 @@ pub fn run(file: &Path) -> Result<String> {
         // 1-kHz-Pegel liegen und über −100 dBFS (leise USB-Mikros wie das NT1 liefern
         // einen Piep vom Lautsprecher bei −80 dBFS), sonst gilt die Spur als stumm.
         let thr = (max > 1e-5 && max > floor * 5.0).then_some((max * 0.3).max(floor * 2.5));
-        let _ = writeln!(out, 
-            "  {name:11} 1-kHz-Pegel: Piep {:.1} dBFS, Grund {:.1} dBFS",
+        let _ = writeln!(
+            out,
+            "  {:11} {} {:.1} dBFS, {} {:.1} dBFS",
+            shown(&name),
+            tr("1-kHz-Pegel: Piep", "1 kHz level: beep"),
             20.0 * max.max(1e-9).log10(),
+            tr("Grund", "floor"),
             20.0 * floor.max(1e-9).log10()
         );
         series.push((name, onsets(&s, thr)));
@@ -119,17 +156,17 @@ pub fn run(file: &Path) -> Result<String> {
 
     for (name, o) in &series {
         let preview: Vec<String> = o.iter().take(6).map(|t| format!("{t:.3}")).collect();
-        let _ = writeln!(out, "  {name:11} {:3} Ereignisse  {}{}", o.len(), preview.join(" "), if o.len() > 6 { " …" } else { "" });
+        let _ = writeln!(out, "  {:11} {:3} {}  {}{}", shown(name), o.len(), tr("Ereignisse", "events"), preview.join(" "), if o.len() > 6 { " …" } else { "" });
     }
     let _ = writeln!(out);
 
     let get = |n: &str| series.iter().find(|s| s.0 == n).map(|s| s.1.clone()).unwrap_or_default();
     let pairs = [
-        ("Kamera", "Bildschirm", "Kamera-Weg gegenüber Bildschirmaufnahme"),
-        ("Mikrofon", "Systemton", "Mikrofon-Weg gegenüber Systemton (inkl. Lautsprecher + Luft)"),
-        ("Bildschirm", "Systemton", "Stimulus selbst: Bildschirmaufnahme vs. Systemton"),
-        ("Bildschirm", "Mikrofon", "Bildschirm + Sprecher am Mikrofon (Tutorial-Fall)"),
-        ("Kamera", "Mikrofon", "Kamera + Mikrofon (Lippensync einer Person, mit Stimulus-Versatz)"),
+        ("Kamera", "Bildschirm", tr("Kamera-Weg gegenüber Bildschirmaufnahme", "the camera's path against screen capture")),
+        ("Mikrofon", "Systemton", tr("Mikrofon-Weg gegenüber Systemton (inkl. Lautsprecher + Luft)", "the microphone's path against system audio (speaker and air included)")),
+        ("Bildschirm", "Systemton", tr("Stimulus selbst: Bildschirmaufnahme vs. Systemton", "the stimulus itself: screen capture against system audio")),
+        ("Bildschirm", "Mikrofon", tr("Bildschirm + Sprecher am Mikrofon (Tutorial-Fall)", "screen and a speaker at the microphone (a tutorial)")),
+        ("Kamera", "Mikrofon", tr("Kamera + Mikrofon (Lippensync einer Person, mit Stimulus-Versatz)", "camera and microphone (a person's lip sync, with the stimulus' own offset)")),
     ];
     for (a, b, what) in pairs {
         let (sa, sb) = (get(a), get(b));
@@ -147,19 +184,23 @@ pub fn run(file: &Path) -> Result<String> {
             .map(|x| x * 1000.0)
             .collect();
         if d.is_empty() {
-            let _ = writeln!(out, "  {a} − {b}: keine Paare innerhalb ±400 ms");
+            let _ = writeln!(out, "  {} − {}: {}", shown(a), shown(b), tr("keine Paare innerhalb ±400 ms", "no pairs within ±400 ms"));
             continue;
         }
         d.sort_by(|x, y| x.partial_cmp(y).unwrap());
         let med = d[d.len() / 2];
-        let _ = writeln!(out, 
-            "  {a:10} − {b:10} Median {med:+5.0} ms  (min {:+.0}, max {:+.0}, n={})   {what}",
+        let _ = writeln!(
+            out,
+            "  {:10} − {:10} Median {med:+5.0} ms  (min {:+.0}, max {:+.0}, n={})   {what}",
+            shown(a),
+            shown(b),
             d[0],
             d[d.len() - 1],
             d.len()
         );
+        offsets.push(Offset { a, b, median: med, min: d[0], max: d[d.len() - 1], events: d.len() });
     }
-    Ok(out)
+    Ok((out, offsets))
 }
 
 /// Helligkeit → Anstieg gegenüber dem Minimum der letzten 400 ms. Macht die Erkennung
