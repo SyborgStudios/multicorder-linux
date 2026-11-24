@@ -5,6 +5,8 @@ members = ["crates/model", "crates/engine", "app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Simon Meyborg"]
 publish = false
 
 [workspace.dependencies]

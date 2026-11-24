@@ -8,6 +8,8 @@ stop button drives all outputs in sync.
 This is the Linux version of the Mac app, which is the reference for how everything behaves. It
 is written in Rust on GStreamer, wgpu and egui.
 
+Free software under the GNU General Public License, version 3 or later – see [License](#license).
+
 ## What it does
 
 - **Canvas:** drag sources from the library and connect them to outputs with cables. Every node
@@ -218,3 +220,26 @@ tools/capture-sandbox.sh tools/capture-test.sh
 | `MULTICORDER_TEST_SCREEN=<PipeWire node>` | for tests: screen and window sources read this node instead of asking the desktop |
 | `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
 | `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): how to try a change for real, and the agreement under
+which contributions are accepted.
+
+## License
+
+Copyright © 2026 Simon Meyborg
+
+Multicorder for Linux is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version. It is distributed in the hope that it will
+be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. The full text is in [LICENSE](LICENSE).
+
+What it contains that others wrote – a segmentation model, whisper.cpp, fonts, Rust crates – is
+listed with its licences in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Multicorder for macOS and Windows are separate products of Simon Meyborg (Syborg Studios) and
+not covered by this license. "Multicorder" and its icon are marks of Simon Meyborg: the license
+covers the code, not the name – a changed version that is passed on needs a name and an icon of
+its own.

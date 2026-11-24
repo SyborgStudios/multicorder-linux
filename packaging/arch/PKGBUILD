@@ -8,7 +8,7 @@ pkgrel=1
 pkgdesc="Record cameras, microphones, screens and guests into files, streams and a virtual camera"
 arch=('x86_64' 'aarch64')
 url="https://github.com/SyborgStudios/multicorder-linux"
-# license=()  # to be set once the project's license is chosen
+license=('GPL-3.0-or-later' 'Apache-2.0')  # Apache-2.0: the segmentation model built in
 depends=(
   'gstreamer' 'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad'
   'gst-plugin-pipewire' 'pipewire' 'libnice' 'glib-networking'

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a built Multicorder: binary, desktop entry, icons and metadata.
+# Install a built Multicorder: binary, desktop entry, icons, metadata and licence notices.
 #
 #   cargo build --release
 #   sudo ./tools/install.sh                  # into /usr/local
@@ -22,6 +22,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     for size in 16 32 64 128 256 512; do
         rm -f "$DEST/share/icons/hicolor/${size}x${size}/apps/$ID.png"
     done
+    rm -rf "$DEST/share/licenses/multicorder"
     echo "Removed Multicorder from $DEST"
     exit 0
 fi
@@ -37,6 +38,11 @@ install -Dm644 "$ROOT/packaging/$ID.metainfo.xml" "$DEST/share/metainfo/$ID.meta
 for size in 16 32 64 128 256 512; do
     install -Dm644 "$ROOT/packaging/icons/$size.png" "$DEST/share/icons/hicolor/${size}x${size}/apps/$ID.png"
 done
+# The licence, and the notices of what others wrote that is built into the program
+install -Dm644 "$ROOT/LICENSE" "$DEST/share/licenses/multicorder/LICENSE"
+install -Dm644 "$ROOT/THIRD-PARTY.md" "$DEST/share/licenses/multicorder/THIRD-PARTY.md"
+install -Dm644 "$ROOT/crates/engine/models/NOTICE.md" "$DEST/share/licenses/multicorder/models/NOTICE.md"
+install -Dm644 "$ROOT/crates/engine/models/LICENSE-Apache-2.0.txt" "$DEST/share/licenses/multicorder/models/LICENSE-Apache-2.0.txt"
 
 # Launchers pick up the new entry and icon without logging in again (not while packaging).
 if [ -z "$DESTDIR" ]; then

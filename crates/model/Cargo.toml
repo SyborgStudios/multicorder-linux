@@ -3,6 +3,8 @@ name = "mc-model"
 description = "Multicorder project model: nodes, connections, arrangements, scenes, mix (no media code)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+authors.workspace = true
 publish.workspace = true
 
 [dependencies]

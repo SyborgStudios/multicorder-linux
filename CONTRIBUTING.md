@@ -1,0 +1,47 @@
+# Contributing
+
+Fixes and improvements are welcome – above all for desktops, graphics cards and devices that
+`docs/verification.md` lists as not checked.
+
+## Before you send something
+
+```sh
+cargo build --release
+cargo test
+cargo clippy --workspace
+```
+
+- Say what you ran and on what (desktop, graphics card, GStreamer version). Anything that touches
+  capture, timing or encoding should be tried for real: `multicorder --selftest`, the examples in
+  `crates/engine/examples` (`formats` and `chain` judge sync by themselves), and for screen capture
+  `tools/capture-sandbox.sh tools/capture-test.sh`.
+- Comments say why, not what. New ones in English.
+- The Mac app is the reference for how things behave. Where Linux has to differ, the README's
+  "Things that work differently on Linux" says how.
+- This repository is the Linux version. Code for macOS or Windows does not belong here.
+
+## Contributor agreement
+
+Multicorder for Linux is published under GPL-3.0-or-later by Simon Meyborg (Syborg Studios), who
+also publishes Multicorder for macOS and Windows. Those versions share code with this repository
+and are not open source. So that a contribution can go into all of them, it is accepted on these
+terms.
+
+By submitting a contribution – a pull request, a patch or anything else meant to become part of
+this project – you agree that:
+
+1. You wrote it yourself, or otherwise have the right to submit it on these terms. If your
+   employer has rights in what you write, you have its permission.
+2. You license it to everyone under GPL-3.0-or-later, as part of this project.
+3. You also grant Simon Meyborg a perpetual, worldwide, non-exclusive, royalty-free, irrevocable
+   licence to use, reproduce, modify, distribute and sublicense your contribution, in source and
+   in built form, under any licence terms – including in products that are not open source. This
+   includes a licence to any patent claims of yours that the contribution necessarily infringes.
+4. The copyright in your contribution stays with you, and you remain free to use it anywhere
+   else.
+
+To confirm, keep this line in the description of your pull request:
+
+```
+I agree to the Multicorder contributor agreement in CONTRIBUTING.md.
+```

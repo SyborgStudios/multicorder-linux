@@ -81,7 +81,14 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     if has("--version") {
-        println!("Multicorder {}", env!("CARGO_PKG_VERSION"));
+        println!(
+            "Multicorder {}\n\
+             Copyright (C) 2026 Simon Meyborg\n\
+             License GPL-3.0-or-later: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n\
+             This is free software: you are free to change and redistribute it.\n\
+             There is NO WARRANTY, to the extent permitted by law.",
+            env!("CARGO_PKG_VERSION")
+        );
         return Ok(());
     }
     if has("--selftest") {

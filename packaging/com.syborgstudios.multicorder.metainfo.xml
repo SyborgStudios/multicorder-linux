@@ -8,6 +8,7 @@
     <name>Syborg Studios</name>
   </developer>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <description>
     <p>
       Multicorder routes every input – cameras, microphones, screens, windows, system audio and
@@ -22,6 +23,7 @@
   </description>
   <launchable type="desktop-id">com.syborgstudios.multicorder.desktop</launchable>
   <url type="homepage">https://multicorder.net</url>
+  <url type="vcs-browser">https://github.com/SyborgStudios/multicorder-linux</url>
   <provides>
     <binary>multicorder</binary>
   </provides>
