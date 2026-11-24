@@ -1,0 +1,63 @@
+# Multicorder as a Flatpak: one file that installs on any distribution.
+#
+#   flatpak-builder --user --install --install-deps-from=flathub --force-clean build \
+#       packaging/flatpak/com.syborgstudios.multicorder.yml
+#
+# The crates are fetched while building (build-args: --share=network). That keeps this file
+# short; Flathub does not allow it and would need the crates listed as sources
+# (flatpak-cargo-generator).
+app-id: com.syborgstudios.multicorder
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: multicorder
+
+finish-args:
+  # the window
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # the graphics card, and cameras that are plain V4L2 devices
+  - --device=all
+  # sound in and out
+  - --socket=pulseaudio
+  # cameras, and the virtual camera, as PipeWire nodes (screens come through the portal)
+  - --filesystem=xdg-run/pipewire-0
+  # livestream, guests, fetching the model for the captions
+  - --share=network
+  # where recordings go
+  - --filesystem=xdg-videos
+  # stream keys in the keyring
+  - --talk-name=org.freedesktop.secrets
+  # the icon in the panel
+  - --talk-name=org.kde.StatusNotifierWatcher
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  build-args:
+    - --share=network
+  env:
+    CARGO_HOME: /run/build/multicorder/cargo
+
+modules:
+  - name: multicorder
+    buildsystem: simple
+    build-commands:
+      # What the runtime's GStreamer offers of what the program uses (for the build log)
+      - |
+        for element in mp4mux qtmux wavenc h264parse aacparse vah264enc x264enc openh264enc nvh264enc \
+            vah265enc x265enc fdkaacenc avenc_aac voaacenc pipewiresrc pipewiresink pulsesrc v4l2src jpegdec \
+            flvmux rtmp2sink webrtcbin dtlsdec srtpdec nicesrc opusenc vp8enc avdec_h264 vah264dec openh264dec; do
+          if gst-inspect-1.0 --exists "$element"; then echo "runtime has   $element"; else echo "runtime lacks $element"; fi
+        done
+      - cargo --version
+      - cargo build --release --locked
+      - PREFIX=/app ./tools/install.sh
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - .git
