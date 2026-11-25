@@ -147,6 +147,51 @@ pub fn prepared_sdp(sdp: &str) -> String {
 
 // ---------- Verbindung ----------
 
+/// Two different numbers, new for every connection, by which the guest's browser tells the
+/// host's sound from its picture (RTP: SSRC).
+fn stream_ids() -> (u32, u32) {
+    let random = Uuid::new_v4().as_u128();
+    let audio = (random as u32).max(1);
+    let video = ((random >> 32) as u32).max(1);
+    (audio, if video == audio { audio ^ 0x5555_5555 } else { video })
+}
+
+/// The offer with the host's sound and picture named (`a=ssrc`) where it does not name them yet:
+/// in its first audio and its first video section, the ones that send. (GStreamer writes these
+/// lines itself when the caps behind the payloaders carry the numbers; this makes sure of them.)
+pub fn with_streams(sdp: &str, audio: u32, video: u32) -> String {
+    let mut lines: Vec<String> = sdp.split("\r\n").map(str::to_string).collect();
+    for (media, id) in [("audio", audio), ("video", video)] {
+        let Some(start) = lines.iter().position(|l| l.starts_with(&format!("m={media}"))) else { continue };
+        let end = (start + 1..lines.len()).find(|i| lines[*i].starts_with("m=") || lines[*i].is_empty()).unwrap_or(lines.len());
+        if lines[start..end].iter().any(|l| l.starts_with("a=ssrc:")) {
+            continue;
+        }
+        lines.insert(end, format!("a=ssrc:{id} cname:multicorder"));
+        lines.insert(end + 1, format!("a=ssrc:{id} msid:multicorder {media}"));
+    }
+    lines.join("\r\n")
+}
+
+/// The stream numbers an offer announces for a kind of media ("audio", "video"): its `a=ssrc`
+/// lines.
+pub fn announced_streams(sdp: &str, media: &str) -> Vec<u32> {
+    let mut found = Vec::new();
+    let mut inside = false;
+    for line in sdp.lines().map(str::trim) {
+        if let Some(kind) = line.strip_prefix("m=") {
+            inside = kind.starts_with(media);
+        } else if inside {
+            if let Some(id) = line.strip_prefix("a=ssrc:").and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()) {
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+    }
+    found
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnState {
     New,
@@ -175,6 +220,8 @@ struct Connection {
     webrtc: gst::Element,
     vsrc: gst_app::AppSrc,
     asrc: gst_app::AppSrc,
+    /// The numbers the host's sound and picture are sent under (see `stream_ids`)
+    streams: (u32, u32),
     control: Mutex<Option<gst_webrtc::WebRTCDataChannel>>,
     state: Arc<Mutex<ConnState>>,
     stop: Arc<AtomicBool>,
@@ -216,6 +263,11 @@ fn promise_reply(p: &gst::Promise) -> Option<gst::Structure> {
 impl Connection {
     fn new(sinks: Sinks) -> Result<Arc<Connection>> {
         crate::encode::check(crate::encode::Needs::Guests)?;
+        // The offer has to say which packets are the host's sound and which its picture (a=ssrc):
+        // a browser sorts what arrives by these numbers. Without them Chrome still finds the
+        // picture, but drops every packet of the sound – the guest heard nothing. The numbers get
+        // into the offer through the caps behind the payloaders, which then send with them.
+        let (audio_ssrc, video_ssrc) = stream_ids();
         // VP8 carries no colour description and browsers decode it as BT.601: convert to that
         // (the converter's own choice for HD would be BT.709 – greens too bright at the guest's).
         let desc = format!(
@@ -223,12 +275,12 @@ impl Connection {
              appsrc name=asrc format=time is-live=true do-timestamp=true \
                caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved,channel-mask=(bitmask)0x3 \
                ! queue max-size-time=200000000 leaky=downstream ! audioconvert ! audioresample ! opusenc bitrate=128000 frame-size=20 \
-               ! rtpopuspay pt=111 ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000,encoding-params=(string)2 ! w. \
+               ! rtpopuspay pt=111 ssrc={audio_ssrc} ! application/x-rtp,media=audio,encoding-name=OPUS,payload=111,clock-rate=48000,encoding-params=(string)2,ssrc=(uint){audio_ssrc} ! w. \
              appsrc name=vsrc format=time is-live=true do-timestamp=true \
                caps=video/x-raw,format=RGBA,width=1280,height=720,framerate=30/1,colorimetry=sRGB \
                ! queue max-size-buffers=2 leaky=downstream ! videoconvert ! videoscale ! video/x-raw,width=1280,height=720,format=I420,colorimetry=bt601 \
                ! vp8enc deadline=1 cpu-used=8 threads=4 target-bitrate=1500000 keyframe-max-dist=60 lag-in-frames=0 error-resilient=partitions \
-               ! rtpvp8pay pt=96 picture-id-mode=15-bit ! application/x-rtp,media=video,encoding-name=VP8,payload=96 ! w."
+               ! rtpvp8pay pt=96 picture-id-mode=15-bit ssrc={video_ssrc} ! application/x-rtp,media=video,encoding-name=VP8,payload=96,ssrc=(uint){video_ssrc} ! w."
         );
         let pipeline = gst::parse::launch(&desc)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("keine Pipeline"))?;
         clock::attach(&pipeline);
@@ -272,7 +324,7 @@ impl Connection {
                 }
             });
         }
-        let conn = Arc::new(Connection { pipeline, webrtc, vsrc, asrc, control: Mutex::new(None), state, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) });
+        let conn = Arc::new(Connection { pipeline, webrtc, vsrc, asrc, streams: (audio_ssrc, video_ssrc), control: Mutex::new(None), state, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) });
         conn.pipeline.set_state(gst::State::Playing)?;
         // Datenkanal „control“: Nachrichten der Gastseite (Bildschirm teilen)
         let channel: Option<gst_webrtc::WebRTCDataChannel> = conn.webrtc.emit_by_name("create-data-channel", &[&"control", &None::<gst::Structure>]);
@@ -302,7 +354,7 @@ impl Connection {
         self.webrtc.emit_by_name::<()>("create-offer", &[&None::<gst::Structure>, &promise]);
         let reply = promise_reply(&promise).ok_or_else(|| anyhow!("kein Angebot"))?;
         let offer = reply.get::<gst_webrtc::WebRTCSessionDescription>("offer")?;
-        let text = prepared_sdp(&offer.sdp().as_text()?);
+        let text = with_streams(&prepared_sdp(&offer.sdp().as_text()?), self.streams.0, self.streams.1);
         let sdp = gst_sdp::SDPMessage::parse_buffer(text.as_bytes())?;
         let desc = gst_webrtc::WebRTCSessionDescription::new(gst_webrtc::WebRTCSDPType::Offer, sdp);
         self.webrtc.emit_by_name::<()>("set-local-description", &[&desc, &None::<gst::Promise>]);
@@ -326,6 +378,11 @@ impl Connection {
         let sdp = self.local_sdp().ok_or_else(|| anyhow!("keine Beschreibung"))?;
         if let Some(path) = std::env::var_os("MC_GUEST_OFFER") {
             let _ = std::fs::write(path, &sdp);
+        }
+        // An offer that does not name the host's sound and picture would connect and then stay
+        // silent at the guest's: better no invitation than that.
+        if announced_streams(&sdp, "audio").is_empty() || announced_streams(&sdp, "video").is_empty() {
+            return Err(anyhow!("the offer does not name the host's sound and picture (a=ssrc)"));
         }
         Ok(sdp)
     }
@@ -702,6 +759,29 @@ mod tests {
         assert!(!out.contains("video-orientation"));
         let without = prepared_sdp("v=0\r\na=rtpmap:111 OPUS/48000/2\r\n");
         assert!(without.contains("a=fmtp:111 stereo=1;sprop-stereo=1;maxaveragebitrate=128000"), "{without}");
+    }
+
+    #[test]
+    fn an_offer_names_its_streams() {
+        let (audio, video) = stream_ids();
+        assert!(audio != 0 && video != 0 && audio != video);
+        let sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 OPUS/48000/2\r\na=ssrc:1213363196 msid:user@host webrtctransceiver0\r\na=ssrc:1213363196 cname:user@host\r\n\
+                   m=video 0 UDP/TLS/RTP/SAVPF 96\r\na=ssrc:601927738 cname:user@host\r\nm=video 0 UDP/TLS/RTP/SAVPF 97\r\na=recvonly\r\nm=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+        assert_eq!(announced_streams(sdp, "audio"), vec![1213363196]);
+        assert_eq!(announced_streams(sdp, "video"), vec![601927738]);
+        assert_eq!(announced_streams(sdp, "application"), Vec::<u32>::new());
+        // the offer as it used to be: nothing said about the sound
+        let old = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\na=ssrc:5 cname:x\r\nm=video 0 UDP/TLS/RTP/SAVPF 97\r\na=recvonly\r\n";
+        assert!(announced_streams(old, "audio").is_empty());
+        // named where it was missing, left alone where it was there; the section that only
+        // receives gets nothing
+        let named = with_streams(old, 7, 8);
+        assert_eq!(announced_streams(&named, "audio"), vec![7]);
+        assert_eq!(announced_streams(&named, "video"), vec![5]);
+        assert_eq!(named, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\na=ssrc:7 cname:multicorder\r\na=ssrc:7 msid:multicorder audio\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\na=ssrc:5 cname:x\r\nm=video 0 UDP/TLS/RTP/SAVPF 97\r\na=recvonly\r\n");
+        assert_eq!(with_streams(&named, 1, 2), named);
+        // a last section without a line break behind it
+        assert!(with_streams("m=audio 9 X 111", 3, 4).ends_with("a=ssrc:3 msid:multicorder audio"));
     }
 
     #[test]

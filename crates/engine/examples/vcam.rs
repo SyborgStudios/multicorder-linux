@@ -1,8 +1,9 @@
 //! Trial run of the virtual camera: the test picture as "Multicorder Camera" for a while.
 //! Open it meanwhile in another program, or read it with
 //! `gst-launch-1.0 pipewiresrc target-object=multicorder-camera ! videoconvert ! autovideosink`.
-//! `cargo run -p mc-engine --example vcam --release -- [seconds] [standby]`
+//! `cargo run -p mc-engine --example vcam --release -- [seconds] [standby] [compositing]`
 //! `standby`: only while recording – and nothing is recorded, so the standby picture goes out.
+//! `compositing`: the camera takes the test picture from a compositing node.
 
 use mc_engine::engine::Engine;
 use mc_model::{Media, NodeKind, Project};
@@ -17,7 +18,12 @@ fn main() -> anyhow::Result<()> {
     let pattern = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);
     let camera = p.add_node(NodeKind::VirtualCamera, None, [0.0, 0.0]);
     p.node_mut(camera).unwrap().settings.virtual_camera.only_while_recording = standby;
-    p.connect(pattern, camera, Media::Video).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let mut shown = pattern;
+    if std::env::args().any(|a| a == "compositing") {
+        shown = p.add_node(NodeKind::Compositing, None, [0.0, 0.0]);
+        p.connect(pattern, shown, Media::Video).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    }
+    p.connect(shown, camera, Media::Video).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     engine.apply(&p);
     let mut last = None;
     for _ in 0..secs * 4 {

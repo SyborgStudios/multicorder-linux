@@ -1,5 +1,5 @@
 //! Bibliothek (Mac: `UI/Library/LibrarySidebar.swift`): Geräte, Bildschirme, Fenster, Effekte,
-//! Testsignale, Ausgaben. Ziehen auf die Fläche oder Doppelklick fügt hinzu.
+//! Testsignale, Compositing, Ausgaben. Ziehen auf die Fläche oder Doppelklick fügt hinzu.
 //! Linux: one entry each for "a screen" and "a window" – which one is asked by the desktop.
 
 use crate::app::{App, Selection};
@@ -161,6 +161,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         header(ui, tr("Testsignale", "Test Signals"), p);
         row(app, ui, LibraryItem::Kind(NodeKind::TestPattern), NodeKind::TestPattern.default_name(), None, p);
         row(app, ui, LibraryItem::Kind(NodeKind::TestTone), NodeKind::TestTone.default_name(), None, p);
+
+        header(ui, tr("Kombinieren", "Combine"), p);
+        row(app, ui, LibraryItem::Kind(NodeKind::Compositing), NodeKind::Compositing.default_name(), Some(tr("Bilder und Ton in eins – dann aufnehmen oder streamen", "Pictures and sound into one – then record or stream it")), p);
 
         header(ui, tr("Ausgaben", "Outputs"), p);
         row(app, ui, LibraryItem::Kind(NodeKind::FileRecorder), tr("Dateiausgabe", "File Output"), None, p);

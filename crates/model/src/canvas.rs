@@ -15,7 +15,7 @@ pub const PORT: f64 = 14.0;
 
 /// Zeilen eines Nodes in Anzeigereihenfolge.
 pub fn rows(kind: NodeKind) -> Vec<Media> {
-    if kind.is_output() || kind == NodeKind::Guest {
+    if kind.arranges_video() {
         return vec![Media::Video, Media::Audio];
     }
     let mut r: Vec<Media> = Vec::new();
@@ -29,7 +29,7 @@ pub fn rows(kind: NodeKind) -> Vec<Media> {
 }
 
 pub fn has_footer(kind: NodeKind) -> bool {
-    kind.is_output() || (kind.is_processor() && kind != NodeKind::VoiceCleanup) || kind == NodeKind::Guest
+    kind.has_program() || (kind.is_processor() && kind != NodeKind::VoiceCleanup) || kind == NodeKind::Guest
 }
 
 pub fn row_height(media: Media) -> f64 {
@@ -56,6 +56,21 @@ pub fn port_y(kind: NodeKind, media: Media) -> Option<f64> {
     None
 }
 
+/// The nearest place at or below `near` where a node of `kind` overlaps no other node (with a
+/// little room around each).
+pub fn free_spot(project: &Project, near: [f64; 2], kind: NodeKind) -> [f64; 2] {
+    let (width, height) = (NODE_WIDTH, node_height(kind));
+    let mut spot = near;
+    while let Some(blocking) = project.nodes.iter().find(|n| {
+        let (x, y) = (n.position[0] - 12.0, n.position[1] - 12.0);
+        let (w, h) = (NODE_WIDTH + 24.0, node_height(n.kind) + 24.0);
+        x < spot[0] + width && spot[0] < x + w && y < spot[1] + height && spot[1] < y + h
+    }) {
+        spot[1] = blocking.position[1] + node_height(blocking.kind) + 24.0;
+    }
+    spot
+}
+
 /// Neue Positionen für alle Nodes (Mac: `CanvasLayout.rearranged`). Ändert nichts am Projekt.
 pub fn rearranged(project: &Project) -> HashMap<Uuid, [f64; 2]> {
     const COLUMN_GAP: f64 = 100.0;
@@ -65,11 +80,11 @@ pub fn rearranged(project: &Project) -> HashMap<Uuid, [f64; 2]> {
         return HashMap::new();
     }
     let kind = |id: Uuid| project.kind(id).unwrap();
-    // 1. Kanten (Rückleitungen Ausgabe → Gast zählen nicht)
+    // 1. Kanten (Rückleitungen Ausgabe oder Compositing → Gast zählen nicht)
     let edges: Vec<(Uuid, Uuid, Media)> = project
         .connections
         .iter()
-        .filter(|c| !(kind(c.from).is_output() && kind(c.to) == NodeKind::Guest))
+        .filter(|c| !(kind(c.from).has_program() && kind(c.to) == NodeKind::Guest))
         .map(|c| (c.from, c.to, c.media))
         .collect();
 

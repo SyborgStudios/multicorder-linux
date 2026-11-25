@@ -279,6 +279,33 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                 }
             });
         }
+        NodeKind::Compositing => {
+            let c = &mut s.compositing;
+            section(ui, tr("Bild", "Picture"), p, |ui| {
+                changed |= labeled(ui, tr("Format", "Format"), |ui| combo(ui, "corient", &mut c.orientation, &[(Orientation::Landscape, tr("Quer 16:9", "Landscape 16:9")), (Orientation::Portrait, tr("Hoch 9:16", "Portrait 9:16"))]));
+                changed |= labeled(ui, tr("Auflösung", "Resolution"), |ui| {
+                    combo(ui, "cres", &mut c.resolution, &[(OutputResolution::Hd720, "720p"), (OutputResolution::Hd1080, "1080p"), (OutputResolution::Qhd1440, "1440p"), (OutputResolution::Uhd4k, "4K")])
+                });
+                changed |= labeled(ui, tr("Bildrate", "Frame Rate"), |ui| combo(ui, "cfps", &mut c.frame_rate, &[(24, "24"), (25, "25"), (30, "30"), (50, "50"), (60, "60")]));
+                ui.label(
+                    egui::RichText::new(tr(
+                        "Kombiniert seine Bilder und seinen Ton zu einem Programm – im Live-Bereich anordnen und den Smart-Schnitt dem folgen lassen, der spricht. Eine Aufnahme, ein Livestream oder die virtuelle Kamera übernimmt es von dort (Rechtsklick auf den Node: Senden an).",
+                        "Combines its pictures and sound into one program – arrange it and let Smart Cut follow who speaks in the live panel. A recording, a live stream or the virtual camera takes it from there (right-click the node: Send To).",
+                    ))
+                    .font(theme::regular(10.5))
+                    .color(p.secondary),
+                );
+            });
+            ui.add_space(6.0);
+            ui.menu_button(format!("{}  {}", ph::ARROW_RIGHT, tr("Senden an", "Send To")), |ui| {
+                for k in [NodeKind::FileRecorder, NodeKind::Stream, NodeKind::VirtualCamera] {
+                    if ui.button(format!("{}  {}", theme::icon(k), k.label())).clicked() {
+                        app.send_program(id, k);
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
         NodeKind::Guest => {
             section(ui, tr("Einladung", "Invitation"), p, |ui| {
                 let phase = app.engine.guest(id).map(|g| g.phase.lock().clone()).unwrap_or(mc_engine::guest::GuestPhase::Idle);
@@ -480,7 +507,9 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
     }
     if changed {
         let node = app.project.node_mut(id).unwrap();
-        let orientation_changed = node.settings.file_recorder.orientation != s.file_recorder.orientation || node.settings.stream.orientation != s.stream.orientation;
+        let orientation_changed = node.settings.file_recorder.orientation != s.file_recorder.orientation
+            || node.settings.stream.orientation != s.stream.orientation
+            || node.settings.compositing.orientation != s.compositing.orientation;
         node.settings = s;
         if orientation_changed {
             app.project.sync_composition_aspect(id);

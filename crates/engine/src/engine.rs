@@ -49,9 +49,11 @@ pub fn base_folder(s: &mc_model::settings::FileRecorderSettings) -> std::path::P
     }
 }
 
-/// Nodes mit eigener Ausgabe-Laufzeit (Programmbild und Mischpult).
+/// Nodes mit eigener Ausgabe-Laufzeit (Programmbild und Mischpult): Ausgaben und Compositing.
+/// A compositing is drawn and mixed like an output; it only has no file, stream or camera of its
+/// own – what takes its picture and sound from its hub and timeline does.
 pub fn has_output_runtime(kind: NodeKind) -> bool {
-    kind.is_output()
+    kind.has_program()
 }
 
 impl Engine {
@@ -189,7 +191,9 @@ impl Engine {
                 size: n.output_size(),
                 fps: n.output_frame_rate(),
                 composition: n.composition.clone(),
-                mix: n.mix.clone(),
+                // What a guest hears has no mixer of its own: it follows the mixers of what goes
+                // back to them, without their own voice.
+                mix: if n.kind == NodeKind::Guest { project.guest_return_mix(n.id) } else { n.mix.clone() },
                 chain_depth: project.chain_depth(n.id),
                 effect_delay: effect_delay(project, n.id),
                 has_video: !project.inputs(n.id, Media::Video).is_empty(),
@@ -275,6 +279,14 @@ impl Engine {
             .filter(|n| !project.inputs(n.id, Media::Video).is_empty() || !project.inputs(n.id, Media::Audio).is_empty())
             .collect();
         if files.is_empty() && streams.is_empty() {
+            // A compositing records nothing itself: say what it still needs
+            if let Some(compositing) = project.nodes.iter().find(|n| n.kind == NodeKind::Compositing) {
+                anyhow::bail!(mc_model::i18n::tr(
+                    "Schließe eine Aufnahme an {} an, um es aufzunehmen – Rechtsklick darauf: Senden an.",
+                    "Connect a recording to {} to record it – right-click it: Send To."
+                )
+                .replace("{}", &compositing.name));
+            }
             anyhow::bail!(mc_model::i18n::tr(
                 "Verbinde eine Quelle mit einer Dateiausgabe, um aufzunehmen.",
                 "Connect a source to a file output to record."
@@ -578,6 +590,24 @@ mod tests {
         // no common step
         p.node_mut(file).unwrap().settings.file_recorder.frame_rate = 25;
         assert_eq!(followed(&p, p.node(stream).unwrap()), vec![]);
+    }
+
+    #[test]
+    fn a_recording_follows_the_compositing_it_shows() {
+        let mut p = Project::new("Test");
+        let camera = p.add_node(NodeKind::Camera, None, [0.0, 0.0]);
+        let compositing = p.add_node(NodeKind::Compositing, None, [0.0, 0.0]);
+        let file = p.add_node(NodeKind::FileRecorder, None, [0.0, 0.0]);
+        let stream = p.add_node(NodeKind::Stream, None, [0.0, 0.0]);
+        connect(&mut p, camera, compositing);
+        connect(&mut p, compositing, file);
+        connect(&mut p, compositing, stream);
+        assert!(has_output_runtime(NodeKind::Compositing));
+        assert_eq!(followed(&p, p.node(compositing).unwrap()), vec![]);
+        assert_eq!(followed(&p, p.node(file).unwrap()), vec![Follow { hub: compositing, step: 1, times: 1 }]);
+        // a compositing drawn twice as fast as the stream that takes it
+        p.node_mut(compositing).unwrap().settings.compositing.frame_rate = 60;
+        assert_eq!(followed(&p, p.node(stream).unwrap()), vec![Follow { hub: compositing, step: 2, times: 1 }]);
     }
 
     #[test]

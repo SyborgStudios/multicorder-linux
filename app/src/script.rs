@@ -15,9 +15,14 @@
 //! `shot FILE.png`, `mode record|edit|export`, `cut`, `export [h264|hevc|aac|wav]`,
 //! `template camera|screen|podcast|multicam|meeting`, `add KIND`, `select KIND`, `choose` (ask the
 //! desktop again for the selected screen or window), `delete` (the selected node),
+//! `connect KIND KIND` (the first node of one kind to the first of the other, picture and sound
+//! as far as they fit), `rearrange`, `live KIND` (show that node in the live panel), `bring` (the
+//! first guest into the picture), `send KIND` (the first compositing to a new node of that kind),
 //! `layout single|side-by-side|pip|grid|presentation`, `compact [off]`, `shortcuts [off]`,
 //! `enlarge [off]`, `status`, `quit`. `KIND` is a node kind such as `screen`, `window`, `camera`,
-//! `filerecorder`, `stream`, `virtualcamera`.
+//! `guest`, `compositing`, `filerecorder`, `stream`, `virtualcamera`.
+//! `click X Y` and `rightclick X Y` press a pointer button at a place in the window (in points, as
+//! in a picture taken with `shot`): what buttons and menus do is then really their doing.
 
 use crate::app::{App, Mode, Selection};
 use eframe::egui;
@@ -49,6 +54,18 @@ pub enum Step {
     Choose,
     /// Remove the selected node
     Delete,
+    /// Connect the first node of one kind to the first of another, as dragging a cable would
+    Connect(NodeKind, NodeKind),
+    /// "Rearrange Nodes"
+    Rearrange,
+    /// Show the first node of a kind in the live panel
+    Live(NodeKind),
+    /// "Bring into the Picture" for the first guest
+    Bring,
+    /// "Send To": the first compositing to a new node of this kind
+    Send(NodeKind),
+    /// Press and release a pointer button at a place in the window (true: the secondary button)
+    Click([f32; 2], bool),
     Layout(LayoutPreset),
     /// Mini control on or off
     Compact(bool),
@@ -96,6 +113,24 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("export", Some("wav")) => Step::Export(ExportFormat::Wav),
             ("select", Some(k)) => Step::Select(kind(k).ok_or_else(|| format!("select: no node kind “{k}”"))?),
             ("add", Some(k)) => Step::Add(kind(k).ok_or_else(|| format!("add: no node kind “{k}”"))?),
+            ("connect", Some(pair)) => {
+                let kinds: Vec<Option<NodeKind>> = pair.split_whitespace().map(kind).collect();
+                match kinds[..] {
+                    [Some(from), Some(to)] => Step::Connect(from, to),
+                    _ => return Err(format!("connect: “{pair}” is not two node kinds")),
+                }
+            }
+            ("rearrange", None) => Step::Rearrange,
+            ("live", Some(k)) => Step::Live(kind(k).ok_or_else(|| format!("live: no node kind “{k}”"))?),
+            ("bring", None) => Step::Bring,
+            ("click" | "rightclick", Some(place)) => {
+                let numbers: Vec<f32> = place.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                match numbers[..] {
+                    [x, y] if place.split_whitespace().count() == 2 => Step::Click([x, y], word == "rightclick"),
+                    _ => return Err(format!("{word}: “{place}” is not a place (X Y)")),
+                }
+            }
+            ("send", Some(k)) => Step::Send(kind(k).filter(|k| k.is_output()).ok_or_else(|| format!("send: “{k}” is no output"))?),
             ("layout", Some("single")) => Step::Layout(LayoutPreset::Single),
             ("layout", Some("side-by-side")) => Step::Layout(LayoutPreset::SideBySide),
             ("layout", Some("pip")) => Step::Layout(LayoutPreset::PictureInPicture),
@@ -272,7 +307,53 @@ impl App {
                 crate::canvas::delete_selection(self);
                 println!("delete: {} node(s) left", self.project.nodes.len());
             }
-            Step::Layout(preset) => match self.live.output.or_else(|| self.project.nodes.iter().find(|n| n.kind.is_output()).map(|n| n.id)) {
+            Step::Connect(from, to) => {
+                let first = |kind: NodeKind| self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id);
+                match (first(from), first(to)) {
+                    (Some(a), Some(b)) => {
+                        let mut made = Vec::new();
+                        for media in [mc_model::Media::Video, mc_model::Media::Audio] {
+                            if from.produces(media) && to.accepts(media) && self.project.connect_from_ui(a, b, media).is_ok() {
+                                made.push(format!("{media:?}"));
+                            }
+                        }
+                        self.changed();
+                        println!("connect: {from:?} to {to:?}: {}", if made.is_empty() { "NOTHING".to_string() } else { made.join(" and ") });
+                    }
+                    _ => println!("connect: NO {from:?} or NO {to:?} in the project"),
+                }
+            }
+            Step::Rearrange => {
+                self.canvas.rearrange_requested = true;
+                println!("rearrange");
+            }
+            Step::Live(kind) => match self.project.nodes.iter().find(|n| n.kind == kind && kind.arranges_video()).map(|n| n.id) {
+                Some(id) => {
+                    self.live.output = Some(id);
+                    self.live.layer = None;
+                    self.show_live = true;
+                    println!("live: {kind:?}");
+                }
+                None => println!("live: NO {kind:?} to show in the live panel"),
+            },
+            Step::Bring => match self.project.nodes.iter().find(|n| n.kind == NodeKind::Guest).map(|n| n.id) {
+                Some(guest) => match self.bring_into_picture(guest).and_then(|id| self.project.node(id)) {
+                    Some(node) => {
+                        let names = |media| self.project.inputs(node.id, media).iter().filter_map(|i| self.project.node(*i)).map(|n| n.name.clone()).collect::<Vec<_>>().join(", ");
+                        println!("bring: “{}” ({:?}) shows {} as {:?} and mixes {}", node.name, node.kind, names(mc_model::Media::Video), node.composition.preset, names(mc_model::Media::Audio));
+                    }
+                    None => println!("bring: NOTHING happened"),
+                },
+                None => println!("bring: NO guest in the project"),
+            },
+            Step::Send(kind) => match self.project.nodes.iter().find(|n| n.kind == NodeKind::Compositing).map(|n| n.id) {
+                Some(from) => match self.send_program(from, kind).and_then(|id| self.project.node(id)) {
+                    Some(node) => println!("send: “{}” takes {} input(s) at {:?}", node.name, self.project.connections.iter().filter(|c| c.to == node.id && c.from == from).count(), node.position),
+                    None => println!("send: NOTHING happened"),
+                },
+                None => println!("send: NO compositing in the project"),
+            },
+            Step::Layout(preset) => match self.live.output.or_else(|| self.project.nodes.iter().find(|n| n.kind.has_program()).map(|n| n.id)) {
                 Some(output) => {
                     if let Some(node) = self.project.node_mut(output) {
                         node.composition.apply(preset, None, false);
@@ -282,6 +363,16 @@ impl App {
                 }
                 None => println!("layout: NO output"),
             },
+            Step::Click([x, y], secondary) => {
+                let pos = egui::pos2(x, y);
+                let button = if secondary { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
+                let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+                // moved there, pressed, released: a frame each, as a hand would take longer still
+                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![], vec![press(false)]]);
+                println!("{}: at {x:.0}, {y:.0}", if secondary { "rightclick" } else { "click" });
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(450)));
+                return;
+            }
             Step::Compact(on) => self.show_compact = on,
             Step::Shortcuts(on) => self.show_shortcuts = on,
             Step::Enlarge(on) => self.program.enlarged = on,
@@ -295,6 +386,10 @@ impl App {
                         let size = self.engine.hubs.latest(n.id).map(|f| f.size());
                         println!("status: source “{}” {status:?}, {} pictures or blocks, picture {size:?}", n.name, self.engine.frame_count(n.id));
                     }
+                }
+                for n in &self.project.nodes {
+                    let from = |media| self.project.inputs(n.id, media).iter().filter_map(|i| self.project.node(*i)).map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
+                    println!("status: node “{}” ({:?}) shows [{}], hears [{}]", n.name, n.kind, from(mc_model::Media::Video), from(mc_model::Media::Audio));
                 }
                 println!("status: {:.1} s since the last input", crate::idle::seconds_since_input());
                 println!("status: kept awake through {}", crate::desktop::awake_through());
@@ -344,6 +439,15 @@ mod tests {
         assert!(parse("record; fly").unwrap_err().contains("fly"));
         assert_eq!(parse("select screen; choose; delete").unwrap(), [Step::Select(NodeKind::Screen), Step::Choose, Step::Delete]);
         assert!(parse("select toaster").is_err());
+        assert_eq!(
+            parse("add guest; connect test-pattern guest; rearrange; live guest; bring; send stream").unwrap(),
+            [Step::Add(NodeKind::Guest), Step::Connect(NodeKind::TestPattern, NodeKind::Guest), Step::Rearrange, Step::Live(NodeKind::Guest), Step::Bring, Step::Send(NodeKind::Stream)]
+        );
+        assert!(parse("connect guest").is_err());
+        assert_eq!(parse("click 120 40.5; rightclick 3 4").unwrap(), [Step::Click([120.0, 40.5], false), Step::Click([3.0, 4.0], true)]);
+        assert!(parse("click here").is_err());
+        assert!(parse("click 1 2 3").is_err());
+        assert!(parse("send camera").unwrap_err().contains("no output"));
         assert!(parse("wait soon").is_err());
         assert_eq!(parse("  ;; ").unwrap().len(), 0);
     }

@@ -76,8 +76,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
     let width = rect.width();
     let arrange_w = if width > 820.0 { 256.0 } else { 228.0 };
     let channels = app.project.node(out).map(|n| n.mix.channels.len()).unwrap_or(0) as f32;
-    let has_mixer = app.project.node(out).is_some_and(|n| n.kind.is_output());
-    let mixer_w = if has_mixer { (channels * 74.0 + 130.0).min((0.32 * width).max(150.0)) } else { 0.0 };
+    // Next to the arrangement: the mixer of an output or compositing; for a guest, what they hear
+    let is_guest = app.project.kind(out) == Some(NodeKind::Guest);
+    let has_mixer = is_guest || app.project.node(out).is_some_and(|n| n.kind.has_program());
+    let mixer_w = if is_guest {
+        (0.26 * width).clamp(170.0, 250.0)
+    } else if has_mixer {
+        (channels * 74.0 + 130.0).min((0.32 * width).max(150.0))
+    } else {
+        0.0
+    };
     let monitor_w = (width - arrange_w - mixer_w).max(180.0);
     let monitor_rect = Rect::from_min_size(rect.min, Vec2::new(monitor_w, rect.height()));
     let arrange_rect = Rect::from_min_size(Pos2::new(monitor_rect.right(), rect.top()), Vec2::new(arrange_w, rect.height()));
@@ -92,9 +100,60 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(arrange_rect.shrink(12.0)), |ui| {
         egui::ScrollArea::vertical().id_salt("arrange").auto_shrink([false, false]).show(ui, |ui| arrangement(app, ui, p, out));
     });
-    if has_mixer {
+    if is_guest {
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(mixer_rect.shrink(12.0)), |ui| {
+            egui::ScrollArea::vertical().id_salt("guest-return").auto_shrink([false, false]).show(ui, |ui| guest_return(app, ui, p, out));
+        });
+    } else if has_mixer {
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(mixer_rect.shrink(12.0)), |ui| mixer(app, ui, p, out));
     }
+}
+
+/// Next to a guest's arrangement: what they hear. Their mix follows the mixers of what goes back
+/// to them and leaves out their own voice, so there is nothing to set here – and the way to
+/// bring them into a picture of their own with what they see.
+fn guest_return(app: &mut App, ui: &mut egui::Ui, p: &Palette, guest: Uuid) {
+    let Some(name) = app.project.node(guest).map(|n| n.name.clone()) else { return };
+    let small = |ui: &mut egui::Ui, text: String, color: Color32| {
+        ui.label(egui::RichText::new(text).font(theme::regular(10.5)).color(color));
+    };
+    widgets::section_title(ui, &tr("{} hört", "{} Hears").replace("{}", &name), p);
+    let inputs = app.project.inputs(guest, mc_model::Media::Audio);
+    if inputs.is_empty() {
+        let hint = tr("Schließ ein Mikrofon oder eine Ausgabe an {} an, sonst hört dein Gast dich nicht.", "Connect a microphone or an output to {} so they hear you.");
+        ui.label(egui::RichText::new(hint.replace("{}", &name)).font(theme::regular(12.0)).color(p.secondary));
+    } else {
+        for id in inputs {
+            let Some(n) = app.project.node(id) else { continue };
+            let label = if n.kind.has_program() { tr("Mix von {}", "Mix of {}").replace("{}", &n.name) } else { n.name.clone() };
+            ui.add(egui::Label::new(egui::RichText::new(format!("{}  {label}", theme::icon(n.kind))).font(theme::regular(12.0)).color(p.text)).truncate());
+        }
+        small(ui, tr("Ohne die eigene Stimme. Tragt bitte beide Kopfhörer.", "Without their own voice. Please both wear headphones.").to_string(), p.secondary);
+    }
+    ui.add_space(10.0);
+    let icon = theme::icon(NodeKind::Compositing);
+    match app.project.program_showing(guest).map(|n| (n.id, n.name.clone())) {
+        Some((id, there)) => {
+            let hint = tr("{} ist dort mit deinen Bildern im Bild", "{} is in the picture there, with your pictures").replace("{}", &name);
+            if ui.button(format!("{icon}  {}", tr("{} zeigen", "Show {}").replace("{}", &there))).on_hover_text(hint).clicked() {
+                app.live.output = Some(id);
+                app.live.layer = None;
+            }
+        }
+        None => {
+            let hint = tr(
+                "Ein Compositing-Node mit dem, was {} sieht, und {} selbst: anordnen, den Smart-Schnitt dem folgen lassen, der spricht, aufnehmen oder streamen",
+                "A compositing node with what {} sees plus {}: arrange it, let Smart Cut follow who speaks, record or stream it",
+            )
+            .replace("{}", &name);
+            if ui.button(format!("{icon}  {}", tr("{} ins Bild holen", "Bring {} into the Picture").replace("{}", &name))).on_hover_text(hint).clicked() {
+                app.bring_into_picture(guest);
+            }
+        }
+    }
+    ui.add_space(6.0);
+    let note = tr("Links siehst du, was {} sieht. Das eigene Kamerabild bleibt klein auf der Gastseite – ohne Verzögerung.", "The picture on the left is what {} sees. Their own camera stays small on their page, without delay.");
+    small(ui, note.replace("{}", &name), p.tertiary);
 }
 
 /// Das Programmbild des Live-Bereichs über das ganze Hauptfenster – etwa um ein Meeting zu sehen,
@@ -128,12 +187,16 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
             }
         } else {
             let current = outputs.iter().find(|o| o.0 == out).map(|o| o.1.clone()).unwrap_or_default();
-            egui::ComboBox::from_id_salt("outputs").selected_text(current).show_ui(ui, |ui| {
-                for (id, name, _) in outputs {
-                    if ui.selectable_label(*id == out, name).clicked() {
-                        app.live.output = Some(*id);
+            // As wide as the room next to the three view buttons; a long name is cut short
+            let room = Vec2::new((column.width() - 78.0).max(60.0), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("outputs").selected_text(current).width(60.0).truncate().show_ui(ui, |ui| {
+                    for (id, name, _) in outputs {
+                        if ui.selectable_label(*id == out, name).clicked() {
+                            app.live.output = Some(*id);
+                        }
                     }
-                }
+                });
             });
         }
         let format = app.project.node(out).map(|n| {
@@ -157,7 +220,7 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
     let size = if avail.width() / avail.height() > aspect { Vec2::new(avail.height() * aspect, avail.height()) } else { Vec2::new(avail.width(), avail.width() / aspect) };
     let mon = Rect::from_center_size(avail.center(), size);
     ui.painter().rect_filled(mon, 6.0, Color32::BLACK);
-    let program = app.engine.hubs.latest(out);
+    let program = app.engine.hubs.latest(app.program_hub(out));
     if let (Some(f), Some(rs)) = (program, frame.wgpu_render_state()) {
         let id = app.textures.id(rs, &f.texture);
         egui::Image::new(egui::load::SizedTexture::new(id, mon.size())).corner_radius(6.0).paint_at(ui, mon);

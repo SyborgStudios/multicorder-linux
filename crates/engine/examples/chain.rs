@@ -1,6 +1,6 @@
 //! Outputs that show other outputs (the stream of what the file records, a second file of the
-//! first one's picture, a file showing two others): does every picture of the outputs before
-//! arrive exactly once?
+//! first one's picture, a file showing two others) or a compositing (the recording and the stream
+//! it is sent to): does every picture of what is shown arrive exactly once?
 //! Nothing is recorded; each case runs several times, because whether pictures get shown twice or
 //! left out depends on how the outputs happen to start. Pictures an output left out because it was
 //! still busy with its last one are counted apart ("too late"): that is the computer not keeping
@@ -29,11 +29,13 @@ struct Case {
     outputs: &'static [(u32, &'static [usize])],
     effect: bool,
     picture: bool,
+    /// The first entry is a compositing node instead of an output
+    compositing: bool,
     expect: Expect,
 }
 
 const fn case(name: &'static str, outputs: &'static [(u32, &'static [usize])], expect: Expect) -> Case {
-    Case { name, outputs, effect: false, picture: true, expect }
+    Case { name, outputs, effect: false, picture: true, compositing: false, expect }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -57,6 +59,10 @@ fn main() -> anyhow::Result<()> {
         case("30 → 30, both → 30", &[(30, &[]), (30, &[0]), (30, &[0, 1])], EveryPictureOnce),
         case("25 → 30 (no common step)", &[(25, &[]), (30, &[0])], OwnClock),
         Case { picture: false, ..case("30 without a picture → 30", &[(30, &[]), (30, &[0])], FullRateAlone) },
+        Case { compositing: true, ..case("compositing 30 → 30", &[(30, &[]), (30, &[0])], EveryPictureOnce) },
+        Case { compositing: true, ..case("compositing 30 → 30 and 30", &[(30, &[]), (30, &[0]), (30, &[0])], EveryPictureOnce) },
+        Case { compositing: true, ..case("compositing 60 → 30 and 60", &[(60, &[]), (30, &[0]), (60, &[0])], EveryPictureOnce) },
+        Case { compositing: true, ..case("compositing 30 → 30 → 30", &[(30, &[]), (30, &[0]), (30, &[1])], EveryPictureOnce) },
     ];
     let mut failed = Vec::new();
     for c in cases.iter().filter(|c| only.as_ref().is_none_or(|o| c.name.contains(o.as_str()))) {
@@ -68,8 +74,11 @@ fn main() -> anyhow::Result<()> {
             let mut outputs: Vec<Uuid> = Vec::new();
             let mut following = Vec::new();
             for (i, (fps, shows)) in c.outputs.iter().enumerate() {
-                let out = p.add_node(NodeKind::FileRecorder, Some(&format!("Output {}", i + 1)), [0.0, 0.0]);
-                p.node_mut(out).unwrap().settings.file_recorder.frame_rate = *fps;
+                let kind = if c.compositing && i == 0 { NodeKind::Compositing } else { NodeKind::FileRecorder };
+                let out = p.add_node(kind, Some(&format!("Output {}", i + 1)), [0.0, 0.0]);
+                let settings = &mut p.node_mut(out).unwrap().settings;
+                settings.file_recorder.frame_rate = *fps;
+                settings.compositing.frame_rate = *fps;
                 let mut inputs: Vec<Uuid> = shows.iter().map(|s| outputs[*s]).collect();
                 if c.effect && i == 1 {
                     let mirror = p.add_node(NodeKind::MirrorEffect, None, [0.0, 0.0]);

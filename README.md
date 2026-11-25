@@ -23,6 +23,10 @@ Free software under the GNU General Public License, version 3 or later – see [
   - *Livestream:* Twitch, YouTube or your own RTMP(S) server. Reconnects by itself; if the upload
     is too slow, pictures are dropped instead of falling behind, the sound keeps running.
   - *Virtual camera:* the program picture as a camera in other apps.
+- **Compositing:** a node that arranges pictures and mixes sound like an output, but writes
+  nothing itself – combine once, use several times. Right-click it (or use the inspector) to
+  send it to a recording, a livestream or the virtual camera; "Add Recording" in its footer does
+  the most common one in a click. It has its own tab in the live panel, scenes and Smart Cut.
 - **Live panel:** program monitor in which layers are moved and scaled directly; arrangements
   (full screen, side by side, picture in picture, grid, presentation) with animated changes;
   saved scenes; crop, corners, spacing, background. Fill or fit per picture – windows keep their
@@ -33,7 +37,10 @@ Free software under the GNU General Public License, version 3 or later – see [
   compensated, so recordings stay in sync.
 - **Guests by link:** a guest opens a link in the browser – no app – and joins with camera,
   microphone and optionally a shared screen (WebRTC, direct and encrypted). They get their own
-  mix without their own voice, and their own arranged picture.
+  mix without their own voice, and their own arranged picture. "Bring … into the Picture" (in
+  the guest's tab of the live panel or the node's right-click menu) makes a compositing of what
+  the guest sees and hears plus the guest – a conversation to arrange, cut by who speaks, and
+  record or stream – and leaves what goes back to the guest as it is.
 - **Smart Cut:** outputs arrange themselves by who speaks and which window is being worked in;
   the same is logged while recording and turned into a rough cut in the editor.
 - **Editor:** takes land on a timeline with video and audio tracks, scenes, transitions, titles

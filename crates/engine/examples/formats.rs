@@ -1,5 +1,6 @@
 //! Trial run of the file output in all its shapes: containers, codecs, track layouts, portrait,
-//! sound only, several files at once, an output chained into another, one showing two others.
+//! sound only, several files at once, an output chained into another, one showing two others, a
+//! compositing sent to two files.
 //! Each case records test picture and test tone for a few seconds, then the file is probed and its
 //! sync measured: every flash of the picture – in its left and in its right half – has to lie
 //! within 12 ms of its beep, and none may be missing.
@@ -238,6 +239,53 @@ fn main() -> anyhow::Result<()> {
             failed.push("a file showing two others");
         }
         println!("    flashes {events:?} – {}", if same_events { "equal" } else { "DIFFERENT" });
+    }
+
+    if wanted("a compositing sent to two files") {
+        ran += 1;
+        // Combined once, used twice: picture and tone go into a compositing, and two files take
+        // its picture and its mix ("Send To"). Each has to be as much in sync as a file fed directly.
+        println!("== a compositing sent to two files");
+        let mut p = Project::new("Compositing");
+        let pattern = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);
+        let tone = p.add_node(NodeKind::TestTone, None, [0.0, 0.0]);
+        let compositing = p.add_node(NodeKind::Compositing, None, [0.0, 0.0]);
+        p.connect(pattern, compositing, Media::Video).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        p.connect(tone, compositing, Media::Audio).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let a = file(&mut p, "A of the compositing", &folder, &base);
+        let b = file(&mut p, "B of the compositing", &folder, &FileRecorderSettings { resolution: OutputResolution::Hd720, ..base.clone() });
+        for out in [a, b] {
+            p.connect(compositing, out, Media::Video).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            p.connect(compositing, out, Media::Audio).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        }
+        engine.apply(&p);
+        std::thread::sleep(Duration::from_millis(1500));
+        engine.start_recording(&p)?;
+        std::thread::sleep(Duration::from_secs_f64(secs));
+        let (results, errors) = engine.stop_recording();
+        let durations: Vec<f64> = results.iter().map(|r| r.duration).collect();
+        let same_length = durations.iter().all(|d| (d - durations[0]).abs() < 0.05);
+        let mut events = Vec::new();
+        let in_order = results.len() == 2 && report(results, errors, expected_events, &mut events);
+        let same_events = events.iter().all(|n| *n == events[0]);
+        if !in_order || !same_length || !same_events {
+            failed.push("a compositing sent to two files");
+        }
+        println!("    lengths {durations:.3?} – {}", if same_length { "equal" } else { "DIFFERENT" });
+        println!("    flashes {events:?} – {}", if same_events { "equal" } else { "DIFFERENT" });
+        // Without anything behind it, a compositing records nothing: Record says what it needs
+        for id in [a, b] {
+            p.remove_node(id);
+        }
+        engine.apply(&p);
+        match engine.start_recording(&p) {
+            Ok(_) => {
+                let _ = engine.stop_recording();
+                println!("    RECORDED without a recording");
+                failed.push("a compositing alone must not record");
+            }
+            Err(e) => println!("    alone: “{e:#}”"),
+        }
     }
 
     println!();

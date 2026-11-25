@@ -89,6 +89,8 @@ pub struct App {
     launch: crate::Launch,
     /// `--script`: the steps still to be carried out
     pub(crate) script: Option<crate::script::Script>,
+    /// `--script`: pointer events still to be handed to the interface, one batch per frame
+    pub(crate) injected: std::collections::VecDeque<Vec<egui::Event>>,
 }
 
 /// An example project of test signals: test picture and test tone into a file output.
@@ -204,6 +206,7 @@ impl App {
             director: Default::default(),
             program: Default::default(),
             script: launch.script.clone().map(crate::script::Script::new),
+            injected: Default::default(),
             launch,
         }
     }
@@ -496,6 +499,13 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(33));
     }
 
+    /// A script's clicks reach the interface the way the pointer's do.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(events) = self.injected.pop_front() {
+            raw_input.events.extend(events);
+        }
+    }
+
     fn on_exit(&mut self) {
         // Beim Beenden die Dateien sauber abschließen (blockierend).
         if self.engine.is_recording() {
@@ -700,6 +710,67 @@ impl App {
             self.toast(n);
         }
         self.canvas.fit_requested = true;
+    }
+
+    /// Where the picture a node arranges can be seen: an output or compositing publishes it under
+    /// its own id; for a guest it is what goes back to them (under the guest's own id is the
+    /// picture that comes from them).
+    pub fn program_hub(&self, id: Uuid) -> Uuid {
+        if self.project.kind(id) == Some(mc_model::NodeKind::Guest) {
+            mc_engine::guest::return_id(id)
+        } else {
+            id
+        }
+    }
+
+    /// "Bring into the Picture": a compositing next to the guest, fed by what the guest sees and
+    /// hears plus the guest (see `Project::bring_into_picture`). A guest who is in a picture
+    /// already is shown there instead.
+    pub fn bring_into_picture(&mut self, guest: Uuid) -> Option<Uuid> {
+        use mc_model::NodeKind;
+        let node = self.project.node(guest).filter(|n| n.kind == NodeKind::Guest)?;
+        let (name, position) = (node.name.clone(), node.position);
+        self.show_live = true;
+        self.live.layer = None;
+        if let Some(existing) = self.project.program_showing(guest) {
+            let (id, there) = (existing.id, existing.name.clone());
+            self.live.output = Some(id);
+            self.toast(tr("{guest} ist schon in {there}.", "{guest} is already in {there}.").replace("{guest}", &name).replace("{there}", &there));
+            return Some(id);
+        }
+        let near = [position[0] + mc_model::canvas::NODE_WIDTH + 100.0, position[1]];
+        let spot = mc_model::canvas::free_spot(&self.project, near, NodeKind::Compositing);
+        let id = self.project.bring_into_picture(guest, spot)?;
+        self.selection = Selection::Node(id);
+        self.canvas.reveal = Some(id);
+        self.live.output = Some(id);
+        self.changed();
+        self.toast(
+            tr(
+                "{} ist im Bild – ordne es unten an. Rechtsklick auf den Node, um es aufzunehmen oder zu streamen.",
+                "{} is in the picture – arrange it below. Right-click the node to record or stream it.",
+            )
+            .replace("{}", &name),
+        );
+        Some(id)
+    }
+
+    /// "Send To": a new recording, stream or virtual camera next to a compositing, taking its
+    /// picture and sound.
+    pub fn send_program(&mut self, from: Uuid, kind: mc_model::NodeKind) -> Option<Uuid> {
+        use mc_model::Media;
+        let position = self.project.node(from).filter(|n| n.kind.has_program())?.position;
+        let near = [position[0] + mc_model::canvas::NODE_WIDTH + 100.0, position[1]];
+        let spot = mc_model::canvas::free_spot(&self.project, near, kind);
+        let id = self.project.add_node(kind, None, spot);
+        let _ = self.project.connect(from, id, Media::Video);
+        let _ = self.project.connect(from, id, Media::Audio);
+        // The arrangement stays in view: the new output just takes the whole picture.
+        self.live.output = Some(from);
+        self.live.layer = None;
+        self.canvas.reveal = Some(id);
+        self.changed();
+        Some(id)
     }
 
     fn open_dialog(&mut self) {

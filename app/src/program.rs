@@ -140,7 +140,7 @@ impl App {
             }
             let node = out.and_then(|o| self.project.node(o)).cloned();
             let has_inputs = out.is_some_and(|o| !self.project.inputs(o, mc_model::Media::Video).is_empty());
-            match (node.as_ref(), out.and_then(|o| self.engine.hubs.latest(o)), rs) {
+            match (node.as_ref(), out.and_then(|o| self.engine.hubs.latest(self.program_hub(o))), rs) {
                 (Some(n), Some(f), Some(rs)) if has_inputs => {
                     let aspect = n.composition.aspect as f32;
                     let size = if area.width() / area.height() > aspect { Vec2::new(area.height() * aspect, area.height()) } else { Vec2::new(area.width(), area.width() / aspect) };

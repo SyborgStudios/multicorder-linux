@@ -38,6 +38,9 @@ pub enum NodeKind {
     FilterEffect,
     LogoOverlay,
     TextOverlay,
+    /// Arranges pictures and mixes sound into one program, like an output, but records nothing
+    /// itself: a recording, a stream or the virtual camera takes it from there.
+    Compositing,
     FileRecorder,
     VirtualCamera,
     Stream,
@@ -53,11 +56,12 @@ pub enum LibrarySection {
     VideoEffects,
     AudioEffects,
     TestSignals,
+    Combine,
     Outputs,
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 19] = [
+    pub const ALL: [NodeKind; 20] = [
         NodeKind::Camera,
         NodeKind::Microphone,
         NodeKind::Screen,
@@ -74,13 +78,21 @@ impl NodeKind {
         NodeKind::FilterEffect,
         NodeKind::LogoOverlay,
         NodeKind::TextOverlay,
+        NodeKind::Compositing,
         NodeKind::FileRecorder,
         NodeKind::VirtualCamera,
         NodeKind::Stream,
     ];
 
+    /// Writes or sends what it gets: a file, a stream, the virtual camera.
     pub fn is_output(self) -> bool {
         matches!(self, NodeKind::FileRecorder | NodeKind::VirtualCamera | NodeKind::Stream)
+    }
+
+    /// Arranges pictures and mixes sound into a program other nodes can take: outputs and
+    /// compositing.
+    pub fn has_program(self) -> bool {
+        self.is_output() || self == NodeKind::Compositing
     }
 
     pub fn is_processor(self) -> bool {
@@ -103,16 +115,16 @@ impl NodeKind {
     }
 
     pub fn is_source(self) -> bool {
-        !self.is_output() && !self.is_processor() && !self.is_video_effect()
+        !self.has_program() && !self.is_processor() && !self.is_video_effect()
     }
 
     pub fn can_bypass(self) -> bool {
         self.is_audio_effect() || self.is_video_effect()
     }
 
-    /// Hat eine eigene Anordnung (Composition): Ausgaben und Gäste (Bild zum Gast).
+    /// Hat eine eigene Anordnung (Composition): Ausgaben, Compositing und Gäste (Bild zum Gast).
     pub fn arranges_video(self) -> bool {
-        self.is_output() || self == NodeKind::Guest
+        self.has_program() || self == NodeKind::Guest
     }
 
     /// Was in den Node hineingeht, kommt (verarbeitet) wieder heraus – außer beim Gast.
@@ -125,7 +137,7 @@ impl NodeKind {
         match self {
             Camera | Screen | Window | TestPattern | GuestScreen => &[Media::Video],
             Microphone | SystemAudio | TestTone => &[Media::Audio],
-            Guest | FileRecorder | VirtualCamera | Stream => &[Media::Video, Media::Audio],
+            Guest | Compositing | FileRecorder | VirtualCamera | Stream => &[Media::Video, Media::Audio],
             AudioEffect | VoiceCleanup => &[Media::Audio],
             BackgroundEffect | MirrorEffect | FilterEffect | LogoOverlay | TextOverlay => &[Media::Video],
         }
@@ -135,7 +147,7 @@ impl NodeKind {
         use NodeKind::*;
         match self {
             Camera | Screen | Window | TestPattern | GuestScreen | Microphone | SystemAudio | TestTone => &[],
-            Guest | FileRecorder | VirtualCamera | Stream => &[Media::Video, Media::Audio],
+            Guest | Compositing | FileRecorder | VirtualCamera | Stream => &[Media::Video, Media::Audio],
             AudioEffect | VoiceCleanup => &[Media::Audio],
             BackgroundEffect | MirrorEffect | FilterEffect | LogoOverlay | TextOverlay => &[Media::Video],
         }
@@ -173,6 +185,7 @@ impl NodeKind {
             FilterEffect => tr("Filter", "Filter"),
             LogoOverlay => tr("Logo", "Logo"),
             TextOverlay => tr("Text", "Text"),
+            Compositing => tr("Compositing", "Compositing"),
             FileRecorder => tr("Aufnahme", "Recording"),
             VirtualCamera => tr("Virtuelle Kamera", "Virtual Camera"),
             Stream => tr("Livestream", "Live Stream"),
@@ -200,6 +213,7 @@ impl NodeKind {
             BackgroundEffect | MirrorEffect | FilterEffect | LogoOverlay | TextOverlay => LibrarySection::VideoEffects,
             AudioEffect | VoiceCleanup => LibrarySection::AudioEffects,
             TestPattern | TestTone => LibrarySection::TestSignals,
+            Compositing => LibrarySection::Combine,
             FileRecorder | VirtualCamera | Stream => LibrarySection::Outputs,
         })
     }
@@ -218,6 +232,7 @@ impl NodeKind {
             FilterEffect => [0xED, 0x6B, 0xB3],
             LogoOverlay => [0xF5, 0x9E, 0x33],
             TextOverlay => [0x4D, 0xB8, 0x9E],
+            Compositing => [0xDB, 0xAD, 0x29],
             FileRecorder => [0xFF, 0x54, 0x4D],
             VirtualCamera => [0xB3, 0x73, 0xFF],
             Stream => [0xF2, 0x4D, 0x8C],

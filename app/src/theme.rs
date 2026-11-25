@@ -102,6 +102,7 @@ pub fn icon(kind: NodeKind) -> &'static str {
         FilterEffect => ph::MAGIC_WAND,
         LogoOverlay => ph::IMAGE_SQUARE,
         TextOverlay => ph::TEXT_T,
+        Compositing => ph::STACK,
         FileRecorder => ph::RECORD,
         VirtualCamera => ph::WEBCAM,
         Stream => ph::BROADCAST,

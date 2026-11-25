@@ -58,6 +58,7 @@ impl Node {
         match self.kind {
             NodeKind::FileRecorder => self.settings.file_recorder.video_size(),
             NodeKind::Stream => self.settings.stream.video_size(),
+            NodeKind::Compositing => self.settings.compositing.video_size(),
             // Der Rückweg zum Gast wird mit 720p gesendet
             NodeKind::Guest => (1280, 720),
             _ => (1920, 1080),
@@ -68,6 +69,7 @@ impl Node {
         match self.kind {
             NodeKind::FileRecorder => self.settings.file_recorder.frame_rate,
             NodeKind::Stream => self.settings.stream.frame_rate,
+            NodeKind::Compositing => self.settings.compositing.frame_rate,
             _ => 30,
         }
     }
@@ -76,6 +78,7 @@ impl Node {
         let portrait = match self.kind {
             NodeKind::FileRecorder => self.settings.file_recorder.orientation == Orientation::Portrait,
             NodeKind::Stream => self.settings.stream.orientation == Orientation::Portrait,
+            NodeKind::Compositing => self.settings.compositing.orientation == Orientation::Portrait,
             _ => false,
         };
         if portrait {
@@ -212,10 +215,10 @@ impl Project {
     }
 
     /// Ob ein Bild zeigt, woran gearbeitet wird – ein Bildschirm, ein Fenster, eine andere
-    /// Ausgabe – statt einer Person (Kamera, Gast).
+    /// Ausgabe oder ein Compositing – statt einer Person (Kamera, Gast).
     pub fn shows_content(&self, id: Uuid) -> bool {
         let Some(kind) = self.kind(self.picture_source(id)) else { return false };
-        kind.is_output() || matches!(kind, NodeKind::Screen | NodeKind::Window | NodeKind::GuestScreen)
+        kind.has_program() || matches!(kind, NodeKind::Screen | NodeKind::Window | NodeKind::GuestScreen)
     }
 
     /// Ziele eines Nodes.
@@ -312,10 +315,10 @@ impl Project {
         if media == Media::Video && tk.single_video_input() {
             self.connections.retain(|c| !(c.to == to && c.media == Media::Video));
         }
-        // Gast-Übernahme: ein direkt gestecktes Bild ersetzt die Bilder von Ausgaben.
-        if media == Media::Video && tk == NodeKind::Guest && !fk.is_output() {
+        // Gast-Übernahme: ein direkt gestecktes Bild ersetzt die Bilder von Ausgaben und Compositings.
+        if media == Media::Video && tk == NodeKind::Guest && !fk.has_program() {
             let before = self.connections.len();
-            let outputs: Vec<Uuid> = self.nodes.iter().filter(|n| n.kind.is_output()).map(|n| n.id).collect();
+            let outputs: Vec<Uuid> = self.nodes.iter().filter(|n| n.kind.has_program()).map(|n| n.id).collect();
             self.connections.retain(|c| !(c.to == to && c.media == Media::Video && outputs.contains(&c.from)));
             if self.connections.len() != before {
                 self.notices.push(
@@ -333,10 +336,12 @@ impl Project {
         Ok(id)
     }
 
-    /// Wie `connect`, plus automatische Rückleitung zum Gast (Mac: `AppModel.connect`).
+    /// Wie `connect`, plus automatische Rückleitung zum Gast (Mac: `AppModel.connect`): ein Gast,
+    /// der in eine Ausgabe oder ein Compositing geht, bekommt es zurück – sein Bild und seinen Mix
+    /// ohne den Gast –, sofern noch nichts zu ihm zurückgeht (je Bild und Ton).
     pub fn connect_from_ui(&mut self, from: Uuid, to: Uuid, media: Media) -> Result<Uuid, ConnectError> {
         let id = self.connect(from, to, media)?;
-        if self.kind(from) == Some(NodeKind::Guest) && self.kind(to).is_some_and(|k| k.is_output()) {
+        if self.kind(from) == Some(NodeKind::Guest) && self.kind(to).is_some_and(|k| k.has_program()) {
             for m in [Media::Video, Media::Audio] {
                 if self.inputs(from, m).is_empty() {
                     let _ = self.connect(to, from, m);
@@ -344,6 +349,65 @@ impl Project {
             }
         }
         Ok(id)
+    }
+
+    /// The output or compositing a picture goes into directly, if any.
+    pub fn program_showing(&self, id: Uuid) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.kind.has_program() && self.inputs(n.id, Media::Video).contains(&id))
+    }
+
+    /// "Bring into the Picture": a compositing node gets what the guest sees and hears – the same
+    /// pictures and sound – plus the guest's own picture and sound, to arrange and cut by who
+    /// speaks. What goes back to the guest stays as it is.
+    pub fn bring_into_picture(&mut self, guest: Uuid, position: [f64; 2]) -> Option<Uuid> {
+        let node = self.node(guest).filter(|n| n.kind == NodeKind::Guest)?;
+        let name = tr("Gespräch mit {}", "Conversation with {}").replace("{}", &node.name);
+        let background = node.composition.background;
+        let pictures = self.inputs(guest, Media::Video);
+        let sounds = self.inputs(guest, Media::Audio);
+        let id = self.add_node(NodeKind::Compositing, Some(&name), position);
+        self.node_mut(id)?.composition.background = background;
+        for from in pictures.iter().chain([&guest]) {
+            let _ = self.connect(*from, id, Media::Video);
+        }
+        for from in sounds.iter().chain([&guest]) {
+            let _ = self.connect(*from, id, Media::Audio);
+        }
+        // What is being worked on big, the people small – or side by side.
+        let content = pictures.iter().copied().find(|p| self.shows_content(*p));
+        let (preset, primary) = match (content, pictures.len()) {
+            (Some(content), _) => (LayoutPreset::Presenter, Some(content)),
+            (None, 0) => (LayoutPreset::Single, None),
+            (None, 1) => (LayoutPreset::SideBySide, Some(pictures[0])),
+            (None, _) => (LayoutPreset::Grid, Some(pictures[0])),
+        };
+        self.node_mut(id)?.composition.apply(preset, primary, false);
+        Some(id)
+    }
+
+    /// The sound that goes back to a guest: their sound inputs – an output or compositing as the
+    /// channels of its mixer, with its faders – without the guest's own voice. Nothing to set:
+    /// it follows the mixers it is made from.
+    pub fn guest_return_mix(&self, guest: Uuid) -> MixModel {
+        let mut mix = MixModel::default();
+        let mut add = |channel: crate::mix::MixChannel| {
+            if channel.source_id != guest && mix.channel(channel.source_id).is_none() {
+                mix.channels.push(channel);
+            }
+        };
+        for input in self.inputs(guest, Media::Audio) {
+            match self.node(input).filter(|n| n.kind.has_program()) {
+                Some(program) => {
+                    for source in self.inputs(input, Media::Audio) {
+                        let channel = program.mix.channel(source).cloned().unwrap_or_else(|| crate::mix::MixChannel::new(source));
+                        let audible = program.mix.is_audible(&channel);
+                        add(crate::mix::MixChannel { is_muted: !audible, is_soloed: false, ..channel });
+                    }
+                }
+                None => add(crate::mix::MixChannel::new(input)),
+            }
+        }
+        mix
     }
 
     pub fn disconnect(&mut self, id: Uuid) {
@@ -506,12 +570,12 @@ impl Project {
                 node.composition.apply(LayoutPreset::PictureInPicture, primary, true);
             }
         }
-        if kind.is_output() {
+        if kind.has_program() {
             node.mix.sync_sources(&audio);
         }
     }
 
-    /// Anzahl Ausgaben und Prozessoren auf dem längsten Weg davor (für den Latenzausgleich).
+    /// Anzahl Ausgaben, Compositings und Prozessoren auf dem längsten Weg davor (für den Latenzausgleich).
     pub fn chain_depth(&self, id: Uuid) -> usize {
         fn depth(p: &Project, id: Uuid, seen: &mut Vec<Uuid>) -> usize {
             if seen.contains(&id) {
@@ -524,7 +588,7 @@ impl Project {
                 if k == NodeKind::Guest {
                     continue;
                 }
-                let own = usize::from(k.is_output() || k.is_processor());
+                let own = usize::from(k.has_program() || k.is_processor());
                 best = best.max(own + depth(p, c.from, seen));
             }
             seen.pop();

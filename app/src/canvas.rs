@@ -37,6 +37,9 @@ pub struct CanvasState {
     press: Option<Pos2>,
     pub fit_requested: bool,
     pub rearrange_requested: bool,
+    /// A node that was just made from elsewhere (Send To, Bring into the Picture): the view moves
+    /// just far enough to show it whole
+    pub reveal: Option<Uuid>,
     renaming: Option<(Uuid, String)>,
     context: Option<Selection>,
 }
@@ -50,6 +53,7 @@ impl CanvasState {
             press: None,
             fit_requested: false,
             rearrange_requested: false,
+            reveal: None,
             renaming: None,
             context: None,
         }
@@ -145,6 +149,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
             app.canvas.zoom = new;
         }
     }
+    if let Some(node) = app.canvas.reveal.take().and_then(|id| app.project.node(id)) {
+        let shown = node_rect(&View { origin: rect.min + app.canvas.offset, zoom: app.canvas.zoom }, node).expand(24.0);
+        let mut shift = Vec2::ZERO;
+        // right and bottom first; left and top win where the node is larger than the view
+        shift.x += (rect.right() - shown.right()).min(0.0);
+        shift.x += (rect.left() - (shown.left() + shift.x)).max(0.0);
+        shift.y += (rect.bottom() - shown.bottom()).min(0.0);
+        shift.y += (rect.top() - (shown.top() + shift.y)).max(0.0);
+        app.canvas.offset += shift;
+    }
     let v = View { origin: rect.min + app.canvas.offset, zoom: app.canvas.zoom };
 
     // Punktraster
@@ -231,7 +245,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
     let rs = frame.wgpu_render_state();
     for &i in &order {
         let n = app.project.nodes[i].clone();
-        draw_node(app, ui, &painter, &v, &n, p, rs, hovered_port);
+        draw_node(app, ui, &painter, &v, &n, p, rs, hovered_port, hovered_node == Some(n.id));
     }
 
     // ---------- Ziehen ----------
@@ -485,6 +499,8 @@ fn draw_node(
     p: &Palette,
     rs: Option<&egui_wgpu::RenderState>,
     hovered_port: Option<(Uuid, Media, bool)>,
+    // the node on top under the pointer: only that one takes clicks on what is in it
+    under_pointer: bool,
 ) {
     let z = v.zoom;
     let r = node_rect(v, n);
@@ -574,7 +590,7 @@ fn draw_node(
                     painter.text(Pos2::new(row.left() + 10.0 * z, row.center().y), egui::Align2::LEFT_CENTER, format!("{}  {}", ph::ARROW_LEFT, tr("Audio anschließen", "Connect audio")), theme::regular(11.0 * z), p.secondary);
                 } else {
                     painter.text(Pos2::new(row.left() + 17.0 * z, row.center().y), egui::Align2::CENTER_CENTER, ph::WAVEFORM, theme::regular(12.0 * z), media_color(Media::Audio));
-                    let key = if n.kind.is_output() { MeterKey::Master(n.id) } else { MeterKey::Source(n.id) };
+                    let key = if n.kind.has_program() { MeterKey::Master(n.id) } else { MeterKey::Source(n.id) };
                     let level = app.engine.meters.level(key);
                     let m = Rect::from_min_max(Pos2::new(row.left() + 32.0 * z, row.center().y - 4.0 * z), Pos2::new(row.right() - 12.0 * z, row.center().y + 4.0 * z));
                     widgets::meter(painter, m, level, true, p);
@@ -586,6 +602,21 @@ fn draw_node(
     if has_footer(n.kind) {
         let text = footer(app, n);
         painter.text(Pos2::new(r.left() + 10.0 * z, y + 15.0 * z), egui::Align2::LEFT_CENTER, text, theme::regular(10.5 * z), p.secondary);
+        // A compositing that goes nowhere yet: one click connects a recording to it
+        if n.kind == NodeKind::Compositing && !app.project.connections.iter().any(|c| c.from == n.id) {
+            let galley = painter.layout_no_wrap(tr("Aufnahme hinzufügen", "Add Recording").to_string(), theme::semibold(10.5 * z), p.accent);
+            let at = Pos2::new(r.right() - 12.0 * z - galley.size().x, y + 15.0 * z - galley.size().y / 2.0);
+            let hit = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(5.0, 3.0) * z);
+            let resp = under_pointer.then(|| ui.interact(hit, ui.id().with(("add-recording", n.id)), Sense::click()));
+            if resp.as_ref().is_some_and(|r| r.hovered()) {
+                painter.rect_filled(hit, 4.0 * z, p.accent.gamma_multiply(0.15));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.galley(at, galley, p.accent);
+            if resp.is_some_and(|r| r.on_hover_text(tr("Schließt eine neue Aufnahme an dieses Compositing an", "Connects a new recording to this compositing")).clicked()) {
+                app.send_program(n.id, NodeKind::FileRecorder);
+            }
+        }
     }
 
     // Ports
@@ -671,6 +702,17 @@ fn footer(app: &App, n: &mc_model::Node) -> String {
             }
             let (_, h) = s.video_size();
             format!("{} · {}p{} · {:.1} Mbit/s", s.service.label(), h, s.frame_rate, s.video_bitrate_kbps as f64 / 1000.0)
+        }
+        // Where its program goes; while it goes nowhere, its format (next to "Add Recording")
+        NodeKind::Compositing => {
+            let mut targets: Vec<&str> = app.project.connections.iter().filter(|c| c.from == n.id).filter_map(|c| app.project.node(c.to)).map(|t| t.name.as_str()).collect();
+            targets.sort();
+            targets.dedup();
+            if targets.is_empty() {
+                n.settings.compositing.summary()
+            } else {
+                format!("{}  {}", ph::ARROW_RIGHT, short(&targets.join(", ")))
+            }
         }
         NodeKind::VirtualCamera => {
             if app.vcam.available() {
@@ -771,6 +813,20 @@ fn context_menu(app: &mut App, ui: &mut egui::Ui) {
                         app.project.insert_new_effect(k, id, Media::Audio);
                         app.changed();
                         ui.close_menu();
+                    }
+                });
+            }
+            if n.kind == NodeKind::Guest && ui.button(tr("{} ins Bild holen", "Bring {} into the Picture").replace("{}", &n.name)).clicked() {
+                app.bring_into_picture(id);
+                ui.close_menu();
+            }
+            if n.kind == NodeKind::Compositing {
+                ui.menu_button(tr("Senden an", "Send To"), |ui| {
+                    for k in [NodeKind::FileRecorder, NodeKind::Stream, NodeKind::VirtualCamera] {
+                        if ui.button(format!("{}  {}", theme::icon(k), k.label())).clicked() {
+                            app.send_program(id, k);
+                            ui.close_menu();
+                        }
                     }
                 });
             }

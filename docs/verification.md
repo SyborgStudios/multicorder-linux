@@ -15,7 +15,7 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-143 automated tests pass (`cargo test`): 89 of the project model (ported from the Mac's), 46 of
+154 automated tests pass (`cargo test`): 98 of the project model (ported from the Mac's), 48 of
 the engine, 8 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
@@ -80,10 +80,33 @@ all were at +1 ms.
 - **Virtual camera** as a PipeWire node: listed as "Multicorder Camera", another program reads
   1920×1080 at 30 fps with the right picture; with "only while recording" and no recording, the
   standby picture. Not offered among Multicorder's own cameras.
-- **Guests by link:** a headless Chromium with a blinking camera and a beeping microphone joins
-  through a local meeting point in 2.1 s. It receives our picture (1280×720) and sound; its
-  picture arrives at 32 fps. Recorded guest: picture − sound −7 ms in the median, within one
-  frame. Colours the guest sees: within 4 of 255.
+- **Compositing** (test picture and tone into a compositing node, outputs behind it):
+  - Two files at once (`formats`, 1080p and 720p): each **+0 to +2 ms** picture against sound,
+    equal lengths, every flash in both, nothing dropped. A compositing with nothing behind it
+    does not record; Record says what it needs.
+  - A stream and a file at once (`stream … --compositing`): the server received picture − sound
+    **−0.1 ms** (ffmpeg; min −1.1, max +0.9), the file −0.4 ms; 240 of 240 pictures once.
+  - The virtual camera (`vcam … compositing`): another program reads the colour bars.
+  - Every picture once (`chain`): a compositing into one output, into two, at 60 fps into a 30
+    and a 60 fps output, and into an output that feeds a third – 0 shown twice, 0 left out in
+    about 6500 pictures over nine runs of each.
+- **Guests by link** (`guest`): a headless Chromium with a blinking camera and a beeping
+  microphone joins through a local meeting point. It receives our picture (1280×720); its
+  picture arrives at 32 fps. Colours the guest sees: within 4 of 255.
+  - *What the guest hears*, from the browser's own statistics of the connection: the host's
+    tone plugged in directly at **−23 dBFS**; the mix of a recording the guest is alone in at
+    **−90 dBFS** with packets arriving all the while – nothing of their own voice comes back;
+    that mix with the host's tone in it at −23 dBFS again.
+  - *Brought into the picture* (`--compositing --720p`): "Conversation with …" shows the host's
+    picture and the guest side by side and is recorded next to the file of the guest alone:
+    240 and 239 of 240 pictures in the files; the recording behind the compositing showed no
+    picture twice and left one of 1270 out, still busy with the one before. The guest's picture
+    lies about 25 ms later against their sound than in the file of the guest alone – under one
+    picture; a picture composed of several sources is stamped with the time of the freshest
+    one.
+  - *The guest's own lip sync is not measured by this.* The test browser plays a camera file
+    and a microphone file that it starts independently of each other: picture − sound in the
+    recorded guest was −7 ms on one day and +38 to +51 ms in seven runs on another.
 
 ### Editing and export
 
@@ -120,6 +143,15 @@ Driven by its script mode (`--script`), with a picture of the window at every st
   and works there.
 - With only the plugins this system had before (no encoders, no muxers), the app starts, says
   what to install, and `--selftest` lists it per feature.
+- Compositing, with the script clicking where a pointer would (`click`, `rightclick`): a
+  compositing node between sources and a recording, with its inspector, its tab in the live
+  panel and its mixer; "Add Recording" in its footer and "Send To → File Output" in its
+  right-click menu each connect a new recording next to it, and the view moves to show it; two
+  files recorded at once, one of them through the compositing; portrait chosen in the inspector
+  turns its picture. A guest's tab shows what the guest sees and hears; "Bring Guest into the
+  Picture" from the node's menu makes "Conversation with Guest" side by side with the guest's
+  inputs, the tab then offers to show it, and asking again says the guest is in it already. In
+  German and English.
 
 ### Screen capture
 
@@ -202,6 +234,16 @@ Screen (1080p, 30 fps) with camera and microphone, previewed and recorded as 108
 **1.35 cores** of the four (a third of this CPU), 160 MB of memory, no dropped frames. Without a
 screen: camera, four microphones and test signals in 0.11 cores.
 
+Where this computer (four cores, Intel UHD 630) stops keeping up:
+
+- A guest – whose browser ran on the same machine in the trial – with two recordings at 1080p,
+  one of them behind a compositing: 150 and 134 of 240 pictures arrived in the files. At 720p
+  all of them did. The trial says so itself instead of passing.
+- Three files at once (`formats`, two of them 1080p) while a browser was drawing on the same
+  graphics card: flashes up to 38 ms off or missing in all three files, the directly fed ones
+  included. The build from the day before did the same in the same hour; on a quiet machine the
+  case is at +1 ms.
+
 ## Not checked
 
 - **The desktop's own share picker with a person in front of it.** It is the desktop's question
@@ -215,6 +257,11 @@ screen: camera, four microphones and test signals in 0.11 cores.
   installed here and loading it needs administrator rights.
 - Dialogs for opening and saving files, importing media, and drag and drop – they need a hand.
 - A guest sharing their screen; a full stream to Twitch or YouTube with a real key.
+- A person as guest, on another computer and network: what was tried is a browser on this
+  machine. Smart Cut following who speaks in a compositing (it runs the same code as for an
+  output; no speech was fed to it).
+- A livestream or the virtual camera chosen from "Send To" in the app: the menu was opened and
+  "File Output" chosen; the other two were tried through the engine only.
 - Smart Cut's guess at the window in use, with real windows (its logic has unit tests).
 - Devices being unplugged and plugged back in.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
@@ -225,7 +272,8 @@ screen: camera, four microphones and test signals in 0.11 cores.
   itself were only ever seen on Arch. Nor was any of it tried on those distributions' own
   kernels, or with AMD or NVIDIA graphics.
 - **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
-  livestream, stream keys in the keyring, global shortcuts. The kernel module for the virtual
+  livestream, stream keys in the keyring, global shortcuts. The bundle of release 0.1.0 is older
+  than compositing and than the fixes for what a guest hears. The kernel module for the virtual
   camera cannot be set up from inside a sandbox at all.
 ## What testing changed
 
@@ -242,6 +290,15 @@ Found by running, not by reading:
 - Intel's Vulkan driver refuses a shader that indexes a locally built array with a computed
   value; the tone curve of the filter looks reads its points differently now.
 - Guests saw greens too bright: VP8 is decoded as BT.601, the picture was converted as BT.709.
+- A guest heard nothing at all from the host. Two faults, one behind the other. The mix that
+  goes back to a guest was made from a mixer the guest node never had, so it was silence. And
+  the offer did not say which packets are the host's sound (no `a=ssrc`): Chrome then finds the
+  picture, but drops every packet of the sound ("Failed to demux RTP packet"). The mix is now
+  made from the guest's inputs – an output or compositing as the channels of its mixer, without
+  the guest – and the offer names both streams; an offer that does not is not sent out. Until
+  then the trial had only looked at whether the guest's page had a sound track.
+- A guest's tab in the live panel showed the picture coming from the guest, not the one going
+  to them – with nobody connected, a hint to connect a picture that was connected.
 - The PipeWire camera delivered under one picture per second when its pictures carried
   timestamps; they go out unstamped now.
 - A screen cost 70 % of a core, most of it reordering and padding pixels on the CPU. The pixel

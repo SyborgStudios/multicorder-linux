@@ -87,7 +87,7 @@ impl App {
                 let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
                 ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                 if let (Some(o), Some(rs)) = (out, rs.as_ref()) {
-                    if let Some(f) = self.engine.hubs.latest(o) {
+                    if let Some(f) = self.engine.hubs.latest(self.program_hub(o)) {
                         let tex = self.textures.id(rs, &f.texture);
                         let (w, h) = f.size();
                         let aspect = w as f32 / h as f32;

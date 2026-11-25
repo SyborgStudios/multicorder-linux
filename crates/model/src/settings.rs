@@ -587,6 +587,36 @@ impl FileRecorderSettings {
     }
 }
 
+/// The picture a compositing node renders: its shape, size and frame rate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompositingSettings {
+    #[serde(deserialize_with = "tolerant")]
+    pub orientation: Orientation,
+    #[serde(deserialize_with = "tolerant")]
+    pub resolution: OutputResolution,
+    #[serde(deserialize_with = "tolerant")]
+    pub frame_rate: u32,
+}
+
+impl Default for CompositingSettings {
+    fn default() -> Self {
+        Self { orientation: Orientation::Landscape, resolution: OutputResolution::Hd1080, frame_rate: 30 }
+    }
+}
+
+impl CompositingSettings {
+    pub fn video_size(&self) -> (u32, u32) {
+        size_for(self.orientation, self.resolution)
+    }
+
+    /// "1080p30" for the node's footer.
+    pub fn summary(&self) -> String {
+        let (_, h) = self.resolution.landscape_size();
+        format!("{h}p{}", self.frame_rate)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VirtualCameraSettings {
@@ -694,4 +724,6 @@ pub struct NodeSettings {
     pub virtual_camera: VirtualCameraSettings,
     #[serde(deserialize_with = "tolerant")]
     pub stream: StreamSettings,
+    #[serde(deserialize_with = "tolerant")]
+    pub compositing: CompositingSettings,
 }

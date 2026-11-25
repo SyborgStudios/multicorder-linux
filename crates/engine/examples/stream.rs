@@ -2,6 +2,8 @@
 //! `cargo run -p mc-engine --example stream --release -- rtmp://127.0.0.1:1935/live test 10`
 //! With a folder as fourth argument, a file is recorded there as well and the stream shows what
 //! the file shows (a chained output) instead of the sources directly.
+//! `--compositing` (anywhere): picture and tone go into a compositing node, and the stream – and
+//! the file, if there is one – takes that.
 
 use mc_engine::engine::Engine;
 use mc_model::settings::StreamService;
@@ -9,7 +11,8 @@ use mc_model::{Media, NodeKind, Project};
 use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
+    let compositing = std::env::args().any(|a| a == "--compositing");
+    let args: Vec<String> = std::env::args().filter(|a| a != "--compositing").collect();
     let server = args.get(1).cloned().unwrap_or_else(|| "rtmp://127.0.0.1:1935/live".into());
     let key = args.get(2).cloned().unwrap_or_else(|| "test".into());
     let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(10);
@@ -25,12 +28,21 @@ fn main() -> anyhow::Result<()> {
         s.custom_server = server;
     }
     let mut shown = (pattern, tone);
+    if compositing {
+        let node = p.add_node(NodeKind::Compositing, None, [0.0, 0.0]);
+        p.connect(pattern, node, Media::Video).unwrap();
+        p.connect(tone, node, Media::Audio).unwrap();
+        shown = (node, node);
+    }
     if let Some(folder) = folder {
         let file = p.add_node(NodeKind::FileRecorder, Some("File"), [0.0, 0.0]);
         p.node_mut(file).unwrap().settings.file_recorder.folder = Some(folder);
-        p.connect(pattern, file, Media::Video).unwrap();
-        p.connect(tone, file, Media::Audio).unwrap();
-        shown = (file, file);
+        p.connect(shown.0, file, Media::Video).unwrap();
+        p.connect(shown.1, file, Media::Audio).unwrap();
+        // behind a compositing both take the compositing; otherwise the stream takes the file
+        if !compositing {
+            shown = (file, file);
+        }
     }
     p.connect(shown.0, stream, Media::Video).unwrap();
     p.connect(shown.1, stream, Media::Audio).unwrap();
@@ -46,7 +58,7 @@ fn main() -> anyhow::Result<()> {
     }
     let after = counts(&engine);
     if after.0 > before.0 {
-        println!("of the file's pictures while streaming: {} shown, {} shown twice, {} left out, {} too late", after.0 - before.0, after.1 - before.1, after.2 - before.2, after.3 - before.3);
+        println!("of the pictures the stream shows, while streaming: {} shown, {} shown twice, {} left out, {} too late", after.0 - before.0, after.1 - before.1, after.2 - before.2, after.3 - before.3);
     }
     let (results, errors) = engine.stop_recording();
     for r in results {
