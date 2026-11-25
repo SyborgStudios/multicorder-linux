@@ -25,6 +25,9 @@ ashpd.workspace = true
 futures-util.workspace = true
 zbus.workspace = true
 wayland-client = "0.31"
+# the window library's own connection, to ask when a frame was on screen (sync check)
+wayland-backend = { version = "0.3", features = ["client_system"] }
+libc = "0.2"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 egui-phosphor = { version = "0.9", features = ["fill"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

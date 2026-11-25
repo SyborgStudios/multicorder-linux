@@ -726,4 +726,11 @@ pub struct NodeSettings {
     pub stream: StreamSettings,
     #[serde(deserialize_with = "tolerant")]
     pub compositing: CompositingSettings,
+    /// A source switched off on its node (see `NodeKind::can_switch_off`).
+    #[serde(deserialize_with = "tolerant")]
+    pub switched_off: bool,
 }
+
+/// Range of a microphone's or system audio's delay in milliseconds. Negative values move the
+/// sound earlier; whatever reads it then waits that much longer, so nothing gets lost.
+pub const AUDIO_DELAY_RANGE: std::ops::RangeInclusive<f64> = -400.0..=500.0;

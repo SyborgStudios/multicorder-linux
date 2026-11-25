@@ -296,7 +296,13 @@ impl App {
         for id in automated {
             let Some(node) = self.project.node(id) else { continue };
             let Some(automation) = node.composition.automation.clone() else { continue };
-            let inputs = self.project.inputs(id, Media::Video);
+            // A switched-off camera or screen is left out instead of cut to as an empty picture.
+            let inputs: Vec<Uuid> = self
+                .project
+                .inputs(id, Media::Video)
+                .into_iter()
+                .filter(|i| !self.project.node(self.project.picture_source(*i)).is_some_and(|n| n.is_switched_off_source()))
+                .collect();
             let content: Vec<Uuid> = inputs.iter().copied().filter(|i| self.project.shows_content(*i)).collect();
             let people: Vec<Uuid> = inputs.iter().copied().filter(|i| !self.project.shows_content(*i)).collect();
             let monitor = &self.director.monitor;

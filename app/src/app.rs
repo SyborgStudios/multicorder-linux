@@ -91,6 +91,10 @@ pub struct App {
     pub(crate) script: Option<crate::script::Script>,
     /// `--script`: pointer events still to be handed to the interface, one batch per frame
     pub(crate) injected: std::collections::VecDeque<Vec<egui::Event>>,
+    /// "Check Sync …": the open dialog and its measurement
+    pub(crate) sync: Option<crate::sync_check::SyncCheckUi>,
+    /// `--script`: start the check of the open dialog with the next frame
+    pub(crate) sync_requested: bool,
 }
 
 /// An example project of test signals: test picture and test tone into a file output.
@@ -207,14 +211,24 @@ impl App {
             program: Default::default(),
             script: launch.script.clone().map(crate::script::Script::new),
             injected: Default::default(),
+            sync: None,
+            sync_requested: false,
             launch,
         }
+    }
+
+    /// `--demo`: nothing is saved.
+    pub(crate) fn is_demo(&self) -> bool {
+        self.launch.demo
     }
 
     /// Is something still in progress – files being closed, a take being put on the timeline,
     /// an export? (The script waits for that with `idle`.)
     pub(crate) fn busy(&self) -> bool {
-        self.finishing.is_some() || self.editor.is_importing() || matches!(self.editor.export.status, crate::export_view::ExportStatus::Exporting(..))
+        self.finishing.is_some()
+            || self.editor.is_importing()
+            || matches!(self.editor.export.status, crate::export_view::ExportStatus::Exporting(..))
+            || self.sync.as_ref().is_some_and(|s| s.is_running())
     }
 
     /// Viermal pro Sekunde: die Bildformen der Quellen an die Anordnungen geben – Fenster und
@@ -290,6 +304,14 @@ impl App {
                 }
                 self.results = None;
                 set_sleep_blocked(true);
+                // A source switched off to save power and then forgotten stays empty in the take.
+                let off = self.project.switched_off_in_recording();
+                if !off.is_empty() {
+                    self.toast(
+                        tr("Ausgeschaltet und nicht in dieser Aufnahme: {}. Einschalten mit dem Ein/Aus-Knopf am Node.", "Switched off and not in this recording: {}. Turn on with the power button on the node.")
+                            .replace("{}", &off.join(", ")),
+                    );
+                }
             }
             Err(e) => self.toast(format!("{e:#}")),
         }
@@ -440,6 +462,20 @@ impl eframe::App for App {
         self.handle_hotkeys(ctx);
         self.handle_tray(ctx);
         self.autosave();
+        if std::mem::take(&mut self.sync_requested) {
+            self.start_sync_check(frame);
+            if !self.sync.as_ref().is_some_and(|s| s.is_running()) {
+                println!("sync: NOT started");
+            }
+        }
+        // A sync check has the whole window while it flashes
+        if self.sync_overlay(ctx) {
+            self.program_viewports(ctx, frame);
+            if self.show_compact {
+                self.compact(ctx, frame);
+            }
+            return;
+        }
         self.title(ctx);
         self.menu(ctx);
         self.toolbar(ctx, &p);
@@ -490,6 +526,7 @@ impl eframe::App for App {
         }
         self.program_viewports(ctx, frame);
         self.discard_dialog(ctx, &p);
+        self.sync_dialog(ctx, frame, &p);
         self.toasts_ui(ctx, &p);
         if self.show_compact {
             self.compact(ctx, frame);
@@ -683,6 +720,15 @@ impl App {
                     if ui.add_enabled(recording, egui::Button::new(format!("{}   {}", tr("Take verwerfen …", "Discard Take …"), mc_model::i18n::keys("Strg+Alt+.")))).clicked() {
                         ui.close_menu();
                         self.ask_to_discard_take(false);
+                    }
+                    ui.separator();
+                    if ui.add_enabled(!recording && self.mode == Mode::Record, egui::Button::new(tr("Sync prüfen …", "Check Sync …"))).clicked() {
+                        ui.close_menu();
+                        let from = match self.selection {
+                            Selection::Node(id) => Some(id),
+                            _ => None,
+                        };
+                        self.check_sync(from);
                     }
                 });
                 ui.menu_button(tr("Fenster", "Window"), |ui| {

@@ -37,7 +37,10 @@ impl LibraryItem {
             }
             LibraryItem::Microphone(d) => {
                 let id = p.add_node(NodeKind::Microphone, Some(&clean_mic_name(&d.name)), pos);
-                p.node_mut(id).unwrap().settings.microphone.device = Some(d.clone());
+                let settings = &mut p.node_mut(id).unwrap().settings.microphone;
+                settings.device = Some(d.clone());
+                // A microphone measured before starts with its audio delay.
+                settings.sync_offset_ms = mc_engine::live_sync::MeasuredOffsets::standard().value(Some(&d.id)).unwrap_or(0.0);
                 id
             }
         }

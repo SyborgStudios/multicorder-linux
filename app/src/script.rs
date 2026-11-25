@@ -21,8 +21,13 @@
 //! `layout single|side-by-side|pip|grid|presentation`, `compact [off]`, `shortcuts [off]`,
 //! `enlarge [off]`, `status`, `quit`. `KIND` is a node kind such as `screen`, `window`, `camera`,
 //! `guest`, `compositing`, `filerecorder`, `stream`, `virtualcamera`.
-//! `click X Y` and `rightclick X Y` press a pointer button at a place in the window (in points, as
-//! in a picture taken with `shot`): what buttons and menus do is then really their doing.
+//! `power KIND [off|on]` switches the first node of a kind off or on (a source stops, an effect is
+//! bypassed), `sync` opens "Check Sync …", `sync KIND KIND` runs it on the first nodes of these
+//! kinds as picture and sound (`idle` waits for the result, which is printed), `delay MS` sets the
+//! audio delay of the selected microphone or system audio.
+//! `click X Y`, `doubleclick X Y` and `rightclick X Y` press a pointer button at a place in the
+//! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
+//! their doing.
 
 use crate::app::{App, Mode, Selection};
 use eframe::egui;
@@ -66,6 +71,14 @@ pub enum Step {
     Send(NodeKind),
     /// Press and release a pointer button at a place in the window (true: the secondary button)
     Click([f32; 2], bool),
+    /// The same twice in quick succession
+    DoubleClick([f32; 2]),
+    /// The power button of the first node of a kind (true: on)
+    Power(NodeKind, bool),
+    /// "Check Sync …": open it; with a picture and a sound source, measure these right away
+    Sync(Option<(NodeKind, NodeKind)>),
+    /// The audio delay of the selected microphone or system audio, in milliseconds
+    Delay(f64),
     Layout(LayoutPreset),
     /// Mini control on or off
     Compact(bool),
@@ -123,11 +136,26 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("rearrange", None) => Step::Rearrange,
             ("live", Some(k)) => Step::Live(kind(k).ok_or_else(|| format!("live: no node kind “{k}”"))?),
             ("bring", None) => Step::Bring,
-            ("click" | "rightclick", Some(place)) => {
+            ("click" | "rightclick" | "doubleclick", Some(place)) => {
                 let numbers: Vec<f32> = place.split_whitespace().filter_map(|n| n.parse().ok()).collect();
                 match numbers[..] {
+                    [x, y] if place.split_whitespace().count() == 2 && word == "doubleclick" => Step::DoubleClick([x, y]),
                     [x, y] if place.split_whitespace().count() == 2 => Step::Click([x, y], word == "rightclick"),
                     _ => return Err(format!("{word}: “{place}” is not a place (X Y)")),
+                }
+            }
+            ("power", Some(what)) => {
+                let mut words = what.split_whitespace();
+                let node = words.next().and_then(kind).filter(|k| k.has_power_switch()).ok_or_else(|| format!("power: “{what}” names no node with a power button"))?;
+                Step::Power(node, on(words.next()))
+            }
+            ("delay", Some(ms)) => Step::Delay(ms.parse().map_err(|_| format!("delay: “{ms}” is not a number of milliseconds"))?),
+            ("sync", None) => Step::Sync(None),
+            ("sync", Some(pair)) => {
+                let kinds: Vec<Option<NodeKind>> = pair.split_whitespace().map(kind).collect();
+                match kinds[..] {
+                    [Some(picture), Some(sound)] if picture.produces(mc_model::Media::Video) && sound.produces(mc_model::Media::Audio) => Step::Sync(Some((picture, sound))),
+                    _ => return Err(format!("sync: “{pair}” is not a picture and a sound source")),
                 }
             }
             ("send", Some(k)) => Step::Send(kind(k).filter(|k| k.is_output()).ok_or_else(|| format!("send: “{k}” is no output"))?),
@@ -373,6 +401,62 @@ impl App {
                 self.wait(Waiting::Until(Instant::now() + Duration::from_millis(450)));
                 return;
             }
+            Step::DoubleClick([x, y]) => {
+                let pos = egui::pos2(x, y);
+                let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![press(false)], vec![press(true)], vec![press(false)]]);
+                println!("doubleclick: at {x:.0}, {y:.0}");
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(450)));
+                return;
+            }
+            Step::Power(kind, on) => match self.project.nodes.iter_mut().find(|n| n.kind == kind) {
+                Some(node) => {
+                    node.set_off(!on);
+                    println!("power: “{}” {}", node.name, if node.is_off() { "off" } else { "on" });
+                    self.changed();
+                }
+                None => println!("power: NO {kind:?} in the project"),
+            },
+            Step::Delay(ms) => {
+                let node = match self.selection {
+                    Selection::Node(id) => self.project.node_mut(id),
+                    _ => None,
+                };
+                match node {
+                    Some(n) if n.kind == NodeKind::Microphone => n.settings.microphone.sync_offset_ms = ms,
+                    Some(n) if n.kind == NodeKind::SystemAudio => n.settings.system_audio.sync_offset_ms = ms,
+                    _ => {
+                        println!("delay: NO microphone or system audio selected");
+                        return;
+                    }
+                }
+                self.changed();
+                println!("delay: {ms} ms");
+            }
+            Step::Sync(subjects) => {
+                let first = |kind: NodeKind| self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id);
+                match subjects {
+                    None => {
+                        let from = match self.selection {
+                            Selection::Node(id) => Some(id),
+                            _ => None,
+                        };
+                        self.check_sync(from);
+                        let name = |id: Option<mc_model::Uuid>| id.and_then(|id| self.project.node(id)).map_or("nothing", |n| n.name.as_str());
+                        let chosen = self.sync.as_ref().map(|s| (name(s.camera), name(s.microphone)));
+                        println!("sync: opened with {chosen:?}");
+                    }
+                    Some((picture, sound)) => {
+                        let subjects = (first(picture), first(sound));
+                        self.check_sync(None);
+                        if let Some(sync) = self.sync.as_mut() {
+                            (sync.camera, sync.microphone) = subjects;
+                        }
+                        self.sync_requested = true;
+                        println!("sync: measuring {picture:?} against {sound:?}");
+                    }
+                }
+            }
             Step::Compact(on) => self.show_compact = on,
             Step::Shortcuts(on) => self.show_shortcuts = on,
             Step::Enlarge(on) => self.program.enlarged = on,
@@ -385,6 +469,16 @@ impl App {
                     if let Some(status) = self.engine.status(n.id) {
                         let size = self.engine.hubs.latest(n.id).map(|f| f.size());
                         println!("status: source “{}” {status:?}, {} pictures or blocks, picture {size:?}", n.name, self.engine.frame_count(n.id));
+                    }
+                }
+                for n in &self.project.nodes {
+                    match n.kind {
+                        NodeKind::Microphone => println!("status: “{}” audio delay {} ms", n.name, n.settings.microphone.sync_offset_ms),
+                        NodeKind::SystemAudio => println!("status: “{}” audio delay {} ms", n.name, n.settings.system_audio.sync_offset_ms),
+                        _ => {}
+                    }
+                    if n.is_off() {
+                        println!("status: “{}” is switched off", n.name);
                     }
                 }
                 for n in &self.project.nodes {
@@ -446,8 +540,17 @@ mod tests {
         assert!(parse("connect guest").is_err());
         assert_eq!(parse("click 120 40.5; rightclick 3 4").unwrap(), [Step::Click([120.0, 40.5], false), Step::Click([3.0, 4.0], true)]);
         assert!(parse("click here").is_err());
+        assert_eq!(parse("doubleclick 10 20").unwrap(), [Step::DoubleClick([10.0, 20.0])]);
         assert!(parse("click 1 2 3").is_err());
         assert!(parse("send camera").unwrap_err().contains("no output"));
+        assert_eq!(
+            parse("power camera off; power mirror-effect; sync; sync screen system-audio").unwrap(),
+            [Step::Power(NodeKind::Camera, false), Step::Power(NodeKind::MirrorEffect, true), Step::Sync(None), Step::Sync(Some((NodeKind::Screen, NodeKind::SystemAudio)))]
+        );
+        assert!(parse("power guest off").is_err());
+        assert_eq!(parse("delay -120").unwrap(), [Step::Delay(-120.0)]);
+        assert!(parse("delay late").is_err());
+        assert!(parse("sync microphone camera").is_err());
         assert!(parse("wait soon").is_err());
         assert_eq!(parse("  ;; ").unwrap().len(), 0);
     }

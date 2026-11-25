@@ -97,7 +97,9 @@ impl Engine {
     /// Projekt übernehmen: Quellen und Ausgaben anlegen, aktualisieren oder beenden.
     pub fn apply(&mut self, project: &Project) {
         // Quellen
-        let wanted: Vec<&mc_model::Node> = project.nodes.iter().filter(|n| is_capture_source(n.kind)).collect();
+        // A source switched off on its node is not run at all: no capture, no processing, the
+        // device is free. Its connections and its place in the arrangements stay.
+        let wanted: Vec<&mc_model::Node> = project.nodes.iter().filter(|n| is_capture_source(n.kind) && !n.is_switched_off_source()).collect();
         self.sources.retain(|id, rt| wanted.iter().any(|n| n.id == *id && config_key(n) == rt.config));
         let ctx = self.ctx();
         for n in wanted {
@@ -247,7 +249,7 @@ impl Engine {
             self.monitor = None;
         }
         // Zeitleisten entfernter Nodes vergessen
-        let mut alive: Vec<Uuid> = project.nodes.iter().map(|n| n.id).collect();
+        let mut alive: Vec<Uuid> = project.nodes.iter().filter(|n| !n.is_switched_off_source()).map(|n| n.id).collect();
         alive.extend(guest_nodes.iter().map(|n| crate::guest::return_id(n.id)));
         self.timelines.0.lock().retain(|id, _| alive.contains(id));
     }
@@ -537,7 +539,8 @@ fn followed(project: &Project, n: &mc_model::Node) -> Vec<crate::output::Follow>
     all
 }
 
-/// Größte Summe der Effektverzögerungen auf einem Weg in den Node (ohne ihn selbst).
+/// Größte Summe der Effektverzögerungen auf einem Weg in den Node (ohne ihn selbst) – dazu zählt
+/// auch, wie weit der Ton einer Quelle vorgezogen ist (negative Audio-Verzögerung).
 pub fn effect_delay(project: &Project, id: Uuid) -> f64 {
     fn walk(p: &Project, id: Uuid, depth: usize) -> f64 {
         if depth > 32 {
@@ -548,7 +551,14 @@ pub fn effect_delay(project: &Project, id: Uuid) -> f64 {
             .filter(|c| c.to == id && c.media == Media::Audio)
             .filter(|c| p.kind(c.from).is_some_and(|k| k != NodeKind::Guest))
             .map(|c| {
-                let own = if p.kind(c.from) == Some(NodeKind::VoiceCleanup) { crate::voice::DELAY } else { 0.0 };
+                let own = match p.node(c.from) {
+                    Some(n) if n.kind == NodeKind::VoiceCleanup => crate::voice::DELAY,
+                    // Sound moved earlier is written ahead of real time, like an effect with a
+                    // delay of its own: whatever reads it waits that much longer. (Without this a
+                    // microphone set to −200 ms was read before its sound was there: silence.)
+                    Some(n) => n.sound_advance(),
+                    None => 0.0,
+                };
                 own + walk(p, c.from, depth + 1)
             })
             .fold(0.0, f64::max)
@@ -557,6 +567,27 @@ pub fn effect_delay(project: &Project, id: Uuid) -> f64 {
 }
 
 impl Engine {
+    /// The sound a source captures, as it lands on the timeline (sync check).
+    pub fn source_timeline(&self, id: Uuid) -> Option<Arc<crate::audio_timeline::AudioTimeline>> {
+        self.sources.get(&id).and_then(|s| s.timeline.clone())
+    }
+
+    /// The sound a node produces: a source's, an effect's or an output's mix.
+    pub fn timeline(&self, id: Uuid) -> Option<Arc<crate::audio_timeline::AudioTimeline>> {
+        self.timelines.get(id)
+    }
+
+    /// "Check Sync …": measure the picture of the node `picture` against the sound of the source
+    /// `sound` (see `live_sync`). None if that source captures no sound right now.
+    pub fn start_sync_check(&self, picture: Option<Uuid>, sound: Uuid, signals: crate::live_sync::Signals, also_listening: &[Uuid]) -> Option<crate::live_sync::SyncCheck> {
+        let subjects = crate::live_sync::Subjects {
+            picture,
+            sound: self.source_timeline(sound)?,
+            also_listening: also_listening.iter().filter_map(|id| self.timeline(*id)).collect(),
+        };
+        Some(crate::live_sync::SyncCheck::start(self.gpu.clone(), self.hubs.clone(), subjects, signals))
+    }
+
     /// Der Gast hinter einem Gast-Node (Einladung, Zustand).
     pub fn guest(&self, id: Uuid) -> Option<&crate::guest::GuestRuntime> {
         self.guests.get(&id).map(|(g, _)| g)
@@ -608,6 +639,27 @@ mod tests {
         // a compositing drawn twice as fast as the stream that takes it
         p.node_mut(compositing).unwrap().settings.compositing.frame_rate = 60;
         assert_eq!(followed(&p, p.node(stream).unwrap()), vec![Follow { hub: compositing, step: 2, times: 1 }]);
+    }
+
+    #[test]
+    fn sound_moved_earlier_makes_its_readers_wait() {
+        let mut p = Project::new("Test");
+        let microphone = p.add_node(NodeKind::Microphone, None, [0.0, 0.0]);
+        let voice = p.add_node(NodeKind::VoiceCleanup, None, [0.0, 0.0]);
+        let file = p.add_node(NodeKind::FileRecorder, None, [0.0, 0.0]);
+        p.connect(microphone, file, Media::Audio).unwrap();
+        assert_eq!(effect_delay(&p, file), 0.0);
+        p.node_mut(microphone).unwrap().settings.microphone.sync_offset_ms = 80.0;
+        assert_eq!(effect_delay(&p, file), 0.0, "a delay needs no wait");
+        p.node_mut(microphone).unwrap().settings.microphone.sync_offset_ms = -150.0;
+        assert!((effect_delay(&p, file) - 0.15).abs() < 1e-9);
+        // behind an effect, on top of the effect's own delay
+        p.insert(voice, microphone, Media::Audio);
+        assert!((effect_delay(&p, file) - 0.15 - crate::voice::DELAY).abs() < 1e-9);
+        assert!((effect_delay(&p, voice) - 0.15).abs() < 1e-9, "the effect reads that much later too");
+        // switched off, it delivers nothing to wait for
+        p.node_mut(microphone).unwrap().set_off(true);
+        assert!((effect_delay(&p, file) - crate::voice::DELAY).abs() < 1e-9);
     }
 
     #[test]

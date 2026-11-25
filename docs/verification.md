@@ -1,6 +1,6 @@
 # What was checked on Linux, and how
 
-State of 23 November 2026. Every line under "Checked" was run on the machine below and measured
+State of 25 November 2026. Every line under "Checked" was run on the machine below and measured
 or looked at; nothing is listed there because it compiles. What could not be run is at the end.
 
 **Machine:** Intel Core i3-8100T (4 cores), UHD Graphics 630, Logitech C270 webcam, RØDE NT1 5th
@@ -15,7 +15,7 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-154 automated tests pass (`cargo test`): 98 of the project model (ported from the Mac's), 48 of
+172 automated tests pass (`cargo test`): 103 of the project model (ported from the Mac's), 61 of
 the engine, 8 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
@@ -47,6 +47,14 @@ all were at +1 ms.
 - System audio: a tone played into a virtual output is captured at the level it was played, with
   both audio back ends.
 - Screen and window: see "Screen capture" below.
+- A source switched off on its node: the engine no longer lists it as running and its picture is
+  gone; switched on, it runs again (test picture, and the C270 from the script). Its cables and
+  its place in the arrangement stay; the model's tests cover what a recording would be missing.
+- Sound moved earlier (a negative audio delay): a tone played into a virtual output and recorded
+  through a microphone node set to 0, −300, −400 and +250 ms is in the file at the same level
+  (−13.5 dB each time), nothing dropped, picture and sound of the same length. Live, with
+  `--selftest-sync-click --advance 200` and `400`: all six clicks reach the output's mix, 193.5
+  and 391.9 ms early.
 
 ### Live picture and sound
 
@@ -59,6 +67,45 @@ all were at +1 ms.
   lowers a tone by 11.6 dB, "strong" silences it.
 - Background effect: segmentation runs at the camera's rate (24 fps in room light), blur and
   replacement both produce pictures.
+
+### Check Sync
+
+- `--selftest-sync`: the whole measuring path on test picture and test tone – pictures read back
+  from the graphics card, sound from the timeline, flashes and beeps found and compared –
+  **+0.0 ms on all six flashes**, 223 pictures looked at.
+- `--selftest-sync-click`, the clicks alone, without a sound in the room: played into a virtual
+  output (`pactl load-module module-null-sink`), heard on its monitor as the microphone. All six
+  clicks found in every run, each within a run at the same distance to the tenth of a
+  millisecond – and that distance between **+5 and +16 ms** from run to run. Two captures of the
+  same output, started 0.7 s apart, differ by up to 6 ms. That is the sound server lining a
+  stream up when it starts, on the playing and on the capturing side; smaller capture buffers
+  (5, 2, 1 ms) did not change it. It is what a microphone's timing is good for here.
+- The whole check in the app (`tools/capture-sandbox.sh tools/sync-test.sh`, 13 checks): on the
+  throwaway desktop a dark surface covers the screen and flashes; a capture of that screen stands
+  in for the camera, the virtual output's monitor for the microphone. In eight runs the desktop
+  reported 26 or 27 of the 27 pictures handed to it, each flash on screen within a frame of when
+  it was due (−13 to +5 ms at 60 Hz); all six flashes and clicks were found every time; sound
+  behind picture between −2 and +21 ms with nothing delaying either (the stand-in camera takes
+  30 snapshots a second, so a flash is placed to about ±15 ms; spread 13–26 ms).
+- The same with the microphone set 120 ms late: found at +116 to +142 ms behind the picture
+  ("The sound comes 125 ms after the picture"), a click on Apply sets the delay that puts it
+  right (between −20 and +5 ms), and it is kept in `sync-offsets.json` for that microphone.
+- **Not settled:** in 1 of those 16 checks the app's window stopped drawing once the dark surface
+  had gone, and stayed that way until the test's time limit; the measurement itself was complete
+  and printed. The stack of such a stall has the main thread inside the graphics driver (Mesa's
+  Vulkan `acquire`), waiting for the desktop to take the last picture. Covering the app 22 times
+  with another program's full-screen window did not stall it. What stalls everything in the
+  test desktop, every time, is its own window not being shown on the real desktop: in one
+  session where that window was gone, no program inside drew a single picture. The real desktop
+  was in use while these tests ran, so the test window being covered or closed at that moment
+  is the likely cause – but what it was showing during the stalls was not recorded.
+  Whether it is the nested test desktop or can happen on a real one is not known.
+- A microphone with a remembered delay, added from the library by a double-click, starts with it
+  (−85 ms); one without starts at 0.
+- The analysis has its tests from the Mac: a flash found within 4 ms from 30 pictures a second,
+  a click to the millisecond – also a quiet one in room noise, by its pitch –, the part of the
+  picture that answers, the median of the flashes, which of the two was missing, the suggested
+  delay.
 
 ### Outputs
 
@@ -152,16 +199,27 @@ Driven by its script mode (`--script`), with a picture of the window at every st
   Picture" from the node's menu makes "Conversation with Guest" side by side with the guest's
   inputs, the tab then offers to show it, and asking again says the guest is in it already. In
   German and English.
+- The power button: a click on it in the header of the test picture's node switches it off –
+  grey symbol, "Off" in place of the picture, "Switched off" with "Turn On" in the inspector,
+  "Test Pattern · Off" on its empty place in the live panel; "Turn On" in the node's right-click
+  menu brings it back. Record with it off: the notice names it. In German and English.
+- "Check Sync …": opened from the script with the C270 and its microphone from the template, it
+  picks the camera and the microphone that go into the same recording, names the output the
+  clicks will come from, and says why it cannot start (no camera yet, the camera switched off).
+  Its buttons in the inspector of camera and microphone. In German and English. (The check
+  itself: see "Check Sync" above.)
 
 ### Screen capture
 
 Through the real path – xdg-desktop-portal, Hyprland's portal backend, PipeWire – on a throwaway
 desktop: `tools/capture-sandbox.sh` starts a nested compositor with a private session bus and
 portal, whose share picker is answered by a script instead of a person.
-`tools/capture-test.sh` runs these on it (15 checks, all pass):
+`tools/capture-test.sh` runs these on it (19 checks, all pass):
 
 - A screen is picked and runs; the desktop asked once.
 - After a restart of the app the same screen runs without asking again (restore token).
+- Switched off on its node, the screen is no longer captured; switched on, the same screen runs
+  again without the desktop asking.
 - "Choose Another …" asks again and replaces the picture.
 - A declined picker ends as "nothing was chosen" and is not shown a second time.
 - A window is picked and runs, and follows two changes of its size (523×692 → 700×400 →
@@ -253,6 +311,17 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   it in a few seconds.
 - Screen capture through other desktops' portals (GNOME, KDE Plasma, wlroots): their pickers,
   their way of ending a capture, their cursor modes.
+- **Check Sync with a real camera and a real microphone in a room.** It takes over the screen and
+  clicks on the speakers, and somebody has to sit in front of it: `multicorder`, a camera and a
+  microphone on the canvas, Recording → Check Sync …. What was run is everything around that
+  (see "Check Sync"): the stand-ins have no delay of their own to find, and no light and no air
+  in between. Whether a face lit by the screen is enough for this webcam, and how loud the
+  clicks have to be, is not known.
+- Check Sync's dark surfaces on a real desktop, and on more than one screen: they were only
+  seen on the nested test desktop, which has one.
+- Check Sync on other desktops (their presentation feedback), on a laptop (where the clicks go
+  to the sound card's own speakers – this machine has none), and under X11, where the main
+  window flashes where it is and the time on screen is assumed.
 - **Virtual camera through v4l2loopback** (for Zoom, Teams, Chrome): the kernel module is not
   installed here and loading it needs administrator rights.
 - Dialogs for opening and saving files, importing media, and drag and drop – they need a hand.
@@ -273,12 +342,26 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   kernels, or with AMD or NVIDIA graphics.
 - **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
   livestream, stream keys in the keyring, global shortcuts. The bundle of release 0.1.0 is older
-  than compositing and than the fixes for what a guest hears. The kernel module for the virtual
+  than compositing, than the fixes for what a guest hears, than the power button for sources and
+  than Check Sync. The kernel module for the virtual
   camera cannot be set up from inside a sandbox at all.
 ## What testing changed
 
 Found by running, not by reading:
 
+- A microphone whose sound is moved earlier was silent in the recording (as on the Mac, where
+  it was found): the mixer had read that stretch before the sound arrived. Readers now wait as
+  much longer as the sound is moved. Put back for one run, the check reads "0 of 6 clicks in
+  Mix"; with it, all six.
+- Check Sync first assumed a frame is on screen 25 ms after it is drawn. On the nested desktop
+  that was 38 ms off. It now asks the desktop for every flash (`wp_presentation`), and assumes
+  only where nobody answers.
+- Check Sync first turned the main window itself to full screen and back. In 3 of about 45
+  checks the window's drawing then stalled – once for the length of the check, so no flash was
+  shown and the camera was blamed, twice afterwards. The flashes now have surfaces of their own,
+  one per screen as on the Mac, and the main window is left alone. That did not end it (see
+  "Check Sync").
+- The suggested delay could read "−0 ms".
 - Sound was 43 ms behind the picture: AAC encoders lead in with one or two packets that nothing
   in GStreamer marks in the file. Those packets are now dropped behind the encoder.
 - With x264 the picture was 96 ms late: B-frames shift a track's start, which a fragmented file

@@ -61,6 +61,10 @@ pub struct Compositor {
     sampler: wgpu::Sampler,
     uniforms: wgpu::Buffer,
     blank: wgpu::TextureView,
+    /// One picture at a time from writing the layers' values to submitting the drawing: the queue
+    /// applies written values with the next submission, whoever makes it – two outputs drawing at
+    /// once could otherwise get each other's layers for a picture.
+    drawing: parking_lot::Mutex<()>,
 }
 
 impl Compositor {
@@ -149,7 +153,7 @@ impl Compositor {
             view_formats: &[],
         });
         let blank = blank_tex.create_view(&Default::default());
-        Compositor { pipeline, layout, sampler, uniforms, blank }
+        Compositor { pipeline, layout, sampler, uniforms, blank, drawing: parking_lot::Mutex::new(()) }
     }
 
     /// Ausgabebild rendern. `layers`: (Ebene, Bild der Quelle oder None = kein Signal).
@@ -214,6 +218,7 @@ impl Compositor {
             };
             binds.push((off as u32, view_index));
         }
+        let _one_at_a_time = self.drawing.lock();
         gpu.queue.write_buffer(&self.uniforms, 0, &data);
         let groups: Vec<(u32, wgpu::BindGroup)> = binds
             .iter()

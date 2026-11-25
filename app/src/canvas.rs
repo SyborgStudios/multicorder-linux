@@ -42,6 +42,8 @@ pub struct CanvasState {
     pub reveal: Option<Uuid>,
     renaming: Option<(Uuid, String)>,
     context: Option<Selection>,
+    /// The pointer is over something in a node that takes clicks itself (the power button)
+    over_control: bool,
 }
 
 impl CanvasState {
@@ -56,6 +58,7 @@ impl CanvasState {
             reveal: None,
             renaming: None,
             context: None,
+            over_control: false,
         }
     }
 }
@@ -243,6 +246,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
         }
     }
     let rs = frame.wgpu_render_state();
+    app.canvas.over_control = false;
     for &i in &order {
         let n = app.project.nodes[i].clone();
         draw_node(app, ui, &painter, &v, &n, p, rs, hovered_port, hovered_node == Some(n.id));
@@ -362,7 +366,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
 
     // Doppelklick: Ausgabe → Live-Bereich, sonst umbenennen
     if bg.double_clicked() || ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
-        if let Some(id) = hovered_node.filter(|_| hovered_port.is_none()) {
+        if let Some(id) = hovered_node.filter(|_| hovered_port.is_none() && !app.canvas.over_control) {
             let n = app.project.node(id).unwrap();
             if n.kind.arranges_video() {
                 app.live.output = Some(id);
@@ -523,14 +527,16 @@ fn draw_node(
         if selected { Stroke::new(2.0_f32, p.accent) } else { Stroke::new(1.0_f32, p.primary(0.10)) },
         egui::StrokeKind::Inside,
     );
-    let bypassed = n.is_bypassed();
+    // Switched off: an effect lets its input pass, a source captures nothing
+    let off = n.is_off();
 
     // Kopf
     let tile = Rect::from_min_size(r.min + Vec2::new(10.0, 8.0) * z, Vec2::splat(24.0 * z));
-    widgets::node_tile(painter, tile, if bypassed { Color32::GRAY } else { theme::tint(n.kind) }, n.kind, 6.0 * z, 12.0 * z);
+    widgets::node_tile(painter, tile, if off { Color32::GRAY } else { theme::tint(n.kind) }, n.kind, 6.0 * z, 12.0 * z);
     let renaming = app.canvas.renaming.as_ref().is_some_and(|(id, _)| *id == n.id);
     if !renaming {
-        let max_w = 140.0 * z;
+        // (room for the power button, where there is one)
+        let max_w = if n.kind.has_power_switch() { 126.0 } else { 140.0 } * z;
         let name = painter.layout(n.name.clone(), theme::semibold(12.5 * z), p.text, max_w);
         let name_rect = Rect::from_min_size(Pos2::new(tile.right() + 8.0 * z, r.top() + 6.0 * z), Vec2::new(max_w, 16.0 * z));
         painter.with_clip_rect(name_rect).galley(name_rect.min, name, p.text);
@@ -544,6 +550,29 @@ fn draw_node(
         p.secondary,
     );
     status_badge(app, painter, n, Pos2::new(r.right() - 12.0 * z, r.top() + 20.0 * z), z, p);
+    // The power button: effects are bypassed, sources stop
+    if n.kind.has_power_switch() {
+        let center = Pos2::new(r.right() - 34.0 * z, r.top() + 20.0 * z);
+        let hit = Rect::from_center_size(center, Vec2::splat(22.0 * z));
+        let resp = under_pointer.then(|| ui.interact(hit, ui.id().with(("power", n.id)), Sense::click()));
+        if resp.as_ref().is_some_and(|r| r.hovered()) {
+            painter.circle_filled(center, 11.0 * z, p.primary(0.10));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            app.canvas.over_control = true;
+        }
+        painter.text(center, egui::Align2::CENTER_CENTER, ph::POWER, theme::semibold(13.0 * z), if off { p.tertiary } else { p.accent });
+        let hint = if n.kind.can_bypass() {
+            tr("Effekt an/aus (Bypass)", "Effect On/Off (Bypass)")
+        } else {
+            tr("Quelle an/aus – ausgeschaltet braucht sie keine Rechenleistung und gibt das Gerät frei", "Source On/Off – switched off, it uses no computing power and frees the device")
+        };
+        if resp.is_some_and(|r| r.on_hover_text(hint).clicked()) {
+            if let Some(node) = app.project.node_mut(n.id) {
+                node.set_off(!off);
+            }
+            app.changed();
+        }
+    }
 
     // Zeilen
     let mut y = r.top() + 40.0 * z;
@@ -554,7 +583,12 @@ fn draw_node(
                 let preview = row.shrink2(Vec2::new(8.0, 4.0) * z);
                 let frame = app.engine.hubs.latest(n.id);
                 let accepts_without_input = n.kind.accepts(Media::Video) && app.project.inputs(n.id, Media::Video).is_empty();
-                if let (Some(f), Some(rs)) = (frame, rs) {
+                if n.is_switched_off_source() {
+                    // Its own placeholder, not a faded picture
+                    painter.rect_filled(preview, 8.0 * z, p.primary(0.06));
+                    painter.text(preview.center() - Vec2::new(0.0, 9.0 * z), egui::Align2::CENTER_CENTER, ph::POWER, theme::regular(20.0 * z), p.secondary);
+                    painter.text(preview.center() + Vec2::new(0.0, 13.0 * z), egui::Align2::CENTER_CENTER, tr("Aus", "Off"), theme::regular(11.0 * z), p.secondary);
+                } else if let (Some(f), Some(rs)) = (frame, rs) {
                     let id = app.textures.id(rs, &f.texture);
                     let (fw, fh) = f.size();
                     // Bild einpassen, schwarz hinterlegt
@@ -566,7 +600,7 @@ fn draw_node(
                         Rect::from_center_size(preview.center(), Vec2::new(preview.width(), preview.width() / aspect))
                     };
                     let uv = if f.mirrored { Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0)) } else { Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)) };
-                    let img = egui::Image::new(egui::load::SizedTexture::new(id, fit.size())).uv(uv).corner_radius(8.0 * z).tint(if bypassed { Color32::from_white_alpha(115) } else { Color32::WHITE });
+                    let img = egui::Image::new(egui::load::SizedTexture::new(id, fit.size())).uv(uv).corner_radius(8.0 * z).tint(if off { Color32::from_white_alpha(115) } else { Color32::WHITE });
                     img.paint_at(ui, fit);
                 } else if accepts_without_input {
                     let c = media_color(Media::Video).gamma_multiply(0.5);
@@ -589,7 +623,7 @@ fn draw_node(
                 if accepts_without_input {
                     painter.text(Pos2::new(row.left() + 10.0 * z, row.center().y), egui::Align2::LEFT_CENTER, format!("{}  {}", ph::ARROW_LEFT, tr("Audio anschließen", "Connect audio")), theme::regular(11.0 * z), p.secondary);
                 } else {
-                    painter.text(Pos2::new(row.left() + 17.0 * z, row.center().y), egui::Align2::CENTER_CENTER, ph::WAVEFORM, theme::regular(12.0 * z), media_color(Media::Audio));
+                    painter.text(Pos2::new(row.left() + 17.0 * z, row.center().y), egui::Align2::CENTER_CENTER, ph::WAVEFORM, theme::regular(12.0 * z), if off { p.tertiary } else { media_color(Media::Audio) });
                     let key = if n.kind.has_program() { MeterKey::Master(n.id) } else { MeterKey::Source(n.id) };
                     let level = app.engine.meters.level(key);
                     let m = Rect::from_min_max(Pos2::new(row.left() + 32.0 * z, row.center().y - 4.0 * z), Pos2::new(row.right() - 12.0 * z, row.center().y + 4.0 * z));
@@ -611,6 +645,7 @@ fn draw_node(
             if resp.as_ref().is_some_and(|r| r.hovered()) {
                 painter.rect_filled(hit, 4.0 * z, p.accent.gamma_multiply(0.15));
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                app.canvas.over_control = true;
             }
             painter.galley(at, galley, p.accent);
             if resp.is_some_and(|r| r.on_hover_text(tr("Schließt eine neue Aufnahme an dieses Compositing an", "Connects a new recording to this compositing")).clicked()) {
@@ -669,7 +704,7 @@ fn dashed_rect(painter: &egui::Painter, r: Rect, stroke: Stroke, dash: f32) {
 }
 
 fn subtitle(app: &App, n: &mc_model::Node) -> String {
-    if n.is_bypassed() {
+    if n.is_off() {
         return tr("Aus", "Off").to_string();
     }
     match n.kind {
@@ -781,6 +816,13 @@ fn context_menu(app: &mut App, ui: &mut egui::Ui) {
             let Some(n) = app.project.node(id).cloned() else { return };
             if ui.button(tr("Umbenennen", "Rename")).clicked() {
                 app.canvas.renaming = Some((id, n.name.clone()));
+                ui.close_menu();
+            }
+            if n.kind.has_power_switch() && ui.button(if n.is_off() { tr("Einschalten", "Turn On") } else { tr("Ausschalten", "Turn Off") }).clicked() {
+                if let Some(node) = app.project.node_mut(id) {
+                    node.set_off(!n.is_off());
+                }
+                app.changed();
                 ui.close_menu();
             }
             if n.kind == NodeKind::Camera && ui.button(tr("Hintergrund weichzeichnen oder ersetzen", "Blur or Replace Background")).clicked() {

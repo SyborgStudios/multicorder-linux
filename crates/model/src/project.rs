@@ -53,6 +53,43 @@ impl Node {
         }
     }
 
+    /// The node's power button is off: an effect lets its input pass, a source captures nothing.
+    pub fn is_off(&self) -> bool {
+        if self.kind.can_bypass() {
+            self.is_bypassed()
+        } else {
+            self.is_switched_off_source()
+        }
+    }
+
+    pub fn set_off(&mut self, off: bool) {
+        if self.kind.can_bypass() {
+            self.set_bypassed(off);
+        } else if self.kind.can_switch_off() {
+            self.settings.switched_off = off;
+        }
+    }
+
+    /// A switched-off source: the engine doesn't run it at all.
+    pub fn is_switched_off_source(&self) -> bool {
+        self.kind.can_switch_off() && self.settings.switched_off
+    }
+
+    /// Seconds this source's sound is moved earlier (a negative audio delay, e.g. for a Bluetooth
+    /// microphone that lags behind the camera). It is written ahead of real time, so whatever
+    /// reads it has to wait that much longer.
+    pub fn sound_advance(&self) -> f64 {
+        if self.is_switched_off_source() {
+            return 0.0;
+        }
+        let delay_ms = match self.kind {
+            NodeKind::Microphone => self.settings.microphone.sync_offset_ms,
+            NodeKind::SystemAudio => self.settings.system_audio.sync_offset_ms,
+            _ => return 0.0,
+        };
+        (-delay_ms / 1000.0).max(0.0)
+    }
+
     /// Bildgröße einer Ausgabe (Pixel).
     pub fn output_size(&self) -> (u32, u32) {
         match self.kind {
@@ -219,6 +256,42 @@ impl Project {
     pub fn shows_content(&self, id: Uuid) -> bool {
         let Some(kind) = self.kind(self.picture_source(id)) else { return false };
         kind.has_program() || matches!(kind, NodeKind::Screen | NodeKind::Window | NodeKind::GuestScreen)
+    }
+
+    /// Switched-off sources whose picture or sound would reach `id` – directly or through effects
+    /// and other programs. (What goes back to a guest doesn't come out of the guest again.)
+    pub fn switched_off_sources_feeding(&self, id: Uuid) -> Vec<&Node> {
+        let mut seen = std::collections::HashSet::from([id]);
+        let mut queue = vec![id];
+        let mut result = Vec::new();
+        while let Some(next) = queue.pop() {
+            for input in self.inputs(next, Media::Video).into_iter().chain(self.inputs(next, Media::Audio)) {
+                if !seen.insert(input) {
+                    continue;
+                }
+                let Some(node) = self.node(input) else { continue };
+                if node.is_switched_off_source() {
+                    result.push(node);
+                } else if node.kind != NodeKind::Guest {
+                    queue.push(input);
+                }
+            }
+        }
+        result
+    }
+
+    /// The names of the switched-off sources a recording started now would be missing: those
+    /// that feed a file output or stream that has something connected.
+    pub fn switched_off_in_recording(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for output in self.nodes.iter().filter(|n| matches!(n.kind, NodeKind::FileRecorder | NodeKind::Stream)) {
+            for node in self.switched_off_sources_feeding(output.id) {
+                if !names.contains(&node.name) {
+                    names.push(node.name.clone());
+                }
+            }
+        }
+        names
     }
 
     /// Ziele eines Nodes.

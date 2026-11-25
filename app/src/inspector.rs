@@ -183,6 +183,20 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
         }
     }
 
+    if n.is_switched_off_source() {
+        // Not run at all: no capture, no computing, the device is free
+        ui.horizontal_wrapped(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 4.0, Color32::GRAY);
+            ui.label(egui::RichText::new(tr("Ausgeschaltet – braucht keine Rechenleistung, das Gerät ist frei", "Switched off – uses no computing power, the device is free")).font(theme::regular(11.0)).color(p.secondary));
+        });
+        if ui.button(format!("{}  {}", ph::POWER, tr("Einschalten", "Turn On"))).clicked() {
+            app.project.node_mut(id).unwrap().set_off(false);
+            app.changed();
+            return;
+        }
+    }
+
     let snap = app.devices.lock().clone();
     let mut s = n.settings.clone();
     let mut changed = false;
@@ -194,14 +208,36 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
             });
             changed |= labeled(ui, tr("Bildrate", "Frame Rate"), |ui| combo(ui, "camfps", &mut s.camera.frame_rate, &[(0, tr("Automatisch", "Automatic")), (24, "24"), (25, "25"), (30, "30"), (60, "60")]));
             changed |= labeled(ui, tr("Spiegeln", "Mirror"), |ui| ui.checkbox(&mut s.camera.mirrored, "").changed());
+            ui.separator();
+            if ui.button(format!("{}  {}", ph::METRONOME, tr("Sync prüfen …", "Check Sync …"))).clicked() {
+                app.check_sync(Some(id));
+            }
+            ui.label(egui::RichText::new(tr("Optional: misst, ob das Bild dieser Kamera und der Ton eines Mikrofons zusammenpassen.", "Optional: measures whether this camera's picture and a microphone's sound line up.")).font(theme::regular(10.5)).color(p.secondary));
         }),
         NodeKind::Microphone => section(ui, tr("Mikrofon", "Microphone"), p, |ui| {
-            changed |= labeled(ui, tr("Gerät", "Device"), |ui| device_combo(ui, "mic", &mut s.microphone.device, &snap.devices.microphones, tr("Standard", "Default")));
+            if labeled(ui, tr("Gerät", "Device"), |ui| device_combo(ui, "mic", &mut s.microphone.device, &snap.devices.microphones, tr("Standard", "Default"))) {
+                changed = true;
+                // A microphone measured before brings its audio delay along.
+                if let Some(measured) = mc_engine::live_sync::MeasuredOffsets::standard().value(s.microphone.device.as_ref().map(|d| d.id.as_str())) {
+                    s.microphone.sync_offset_ms = measured;
+                }
+            }
             changed |= labeled(ui, tr("Kanäle", "Channels"), |ui| {
                 combo(ui, "chmode", &mut s.microphone.channel_mode, &[(ChannelMode::Stereo, "Stereo"), (ChannelMode::Left, tr("Links (Mono)", "Left (Mono)")), (ChannelMode::Right, tr("Rechts (Mono)", "Right (Mono)"))])
             });
             changed |= labeled(ui, tr("Eingangspegel", "Input Gain"), |ui| ui.add(egui::Slider::new(&mut s.microphone.input_gain_db, -20.0..=30.0).suffix(" dB").step_by(0.5)).changed());
-            changed |= labeled(ui, tr("Versatz", "Offset"), |ui| ui.add(egui::Slider::new(&mut s.microphone.sync_offset_ms, -200.0..=500.0).suffix(" ms").step_by(1.0)).changed());
+            changed |= labeled(ui, tr("Verzögerung", "Audio Delay"), |ui| ui.add(egui::Slider::new(&mut s.microphone.sync_offset_ms, AUDIO_DELAY_RANGE).suffix(" ms").step_by(1.0)).changed());
+            if ui.button(format!("{}  {}", ph::METRONOME, tr("Sync prüfen …", "Check Sync …"))).clicked() {
+                app.check_sync(Some(id));
+            }
+            ui.label(
+                egui::RichText::new(tr(
+                    "Verzögert dieses Mikrofon passend zu einer Kamera, die hinterherhinkt – oder legt es früher. „Sync prüfen …“ misst das (optional).",
+                    "Delays this microphone to match a camera that lags behind – or moves it earlier. “Check Sync …” measures it (optional).",
+                ))
+                .font(theme::regular(10.5))
+                .color(p.secondary),
+            );
         }),
         NodeKind::Screen | NodeKind::Window => {
             let window = n.kind == NodeKind::Window;
@@ -231,7 +267,7 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
         }
         NodeKind::SystemAudio => section(ui, NodeKind::SystemAudio.default_name(), p, |ui| {
             changed |= labeled(ui, tr("Ausgabegerät", "Output Device"), |ui| device_combo(ui, "spk", &mut s.system_audio.device, &snap.devices.speakers, tr("Standard", "Default")));
-            changed |= labeled(ui, tr("Versatz", "Offset"), |ui| ui.add(egui::Slider::new(&mut s.system_audio.sync_offset_ms, -200.0..=500.0).suffix(" ms").step_by(1.0)).changed());
+            changed |= labeled(ui, tr("Verzögerung", "Audio Delay"), |ui| ui.add(egui::Slider::new(&mut s.system_audio.sync_offset_ms, AUDIO_DELAY_RANGE).suffix(" ms").step_by(1.0)).changed());
         }),
         NodeKind::TestTone => section(ui, NodeKind::TestTone.default_name(), p, |ui| {
             changed |= labeled(ui, tr("Art", "Mode"), |ui| combo(ui, "tone", &mut s.test_tone.mode, &[(TestToneMode::SyncBeeps, tr("Piep jede Sekunde", "Beep every second")), (TestToneMode::Continuous, tr("Dauerton", "Continuous"))]));

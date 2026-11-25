@@ -60,6 +60,8 @@ struct Entry {
     id: String,
     name: String,
     default: bool,
+    /// An output that is the machine's own speakers (not headphones, HDMI, USB or Bluetooth)
+    own_speakers: bool,
 }
 
 fn entries() -> Vec<Entry> {
@@ -100,7 +102,12 @@ fn entries() -> Vec<Entry> {
         if duplicate {
             continue;
         }
-        out.push(Entry { device, class, id, name, default: flag("is-default") || flag("device.default") });
+        // The sound card's "Speaker" output, as laptops have it: its profile says so.
+        let says_speaker = |k: &str| get(k).is_some_and(|v| v.to_lowercase().contains("speaker"));
+        let own_speakers = class == DeviceClass::Speaker
+            && (says_speaker("device.profile.description") || says_speaker("node.nick"))
+            && get("device.bus").is_none_or(|bus| bus == "pci" || bus == "platform");
+        out.push(Entry { device, class, id, name, default: flag("is-default") || flag("device.default"), own_speakers });
     }
     out
 }
@@ -205,6 +212,30 @@ pub fn playback_element() -> &'static str {
         AudioApi::Pulse => "pulsesink name=out buffer-time=60000 latency-time=10000",
         AudioApi::PipeWire => "pipewiresink name=out",
         AudioApi::Auto => "autoaudiosink name=out",
+    }
+}
+
+/// The output the sync check's clicks are played on: the machine's own speakers if it has some –
+/// a microphone in front of the screen hears those even while headphones are the default output
+/// – else the default output. `MULTICORDER_SYNC_SPEAKER=<device>` names another one.
+pub fn click_speaker() -> Option<DeviceRef> {
+    if let Some(id) = std::env::var("MULTICORDER_SYNC_SPEAKER").ok().filter(|v| !v.is_empty()) {
+        return Some(DeviceRef { name: id.clone(), id });
+    }
+    let speakers: Vec<Entry> = entries().into_iter().filter(|e| e.class == DeviceClass::Speaker).collect();
+    let chosen = speakers.iter().find(|e| e.own_speakers).or_else(|| speakers.iter().find(|e| e.default))?;
+    Some(DeviceRef { id: chosen.id.clone(), name: chosen.name.clone() })
+}
+
+/// Sink element playing on an output device (`None`: the default one) at exactly the times its
+/// buffers are stamped with – the sync check's clicks.
+pub fn timed_playback_element(device: Option<&str>) -> String {
+    match (audio_api(), device) {
+        (AudioApi::Pulse, Some(d)) => format!("pulsesink name=out device={}", quoted(d)),
+        (AudioApi::Pulse, None) => "pulsesink name=out".into(),
+        (AudioApi::PipeWire, Some(d)) => format!("pipewiresink name=out target-object={}", quoted(d)),
+        (AudioApi::PipeWire, None) => "pipewiresink name=out".into(),
+        (AudioApi::Auto, _) => "autoaudiosink name=out".into(),
     }
 }
 

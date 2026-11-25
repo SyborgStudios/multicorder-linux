@@ -264,8 +264,13 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
                 ui.painter().add(egui::Shape::dashed_line(&w, Stroke::new(1.0_f32, Color32::from_white_alpha(90)), 4.0, 3.0));
             }
         }
+        // A switched-off source says so; its place stays empty
+        let mut name = app.project.node(l.source_id).map(|n| n.name.clone()).unwrap_or_default();
+        if app.project.node(app.project.picture_source(l.source_id)).is_some_and(|n| n.is_switched_off_source()) {
+            name = format!("{name} · {}", tr("Aus", "Off"));
+            ui.painter().with_clip_rect(r).text(r.center(), egui::Align2::CENTER_CENTER, format!("{}  {name}", ph::POWER), theme::regular(11.0), Color32::from_white_alpha(170));
+        }
         if selected || resp.hovered() {
-            let name = app.project.node(l.source_id).map(|n| n.name.clone()).unwrap_or_default();
             let g = ui.painter().layout_no_wrap(name, theme::semibold(10.0), Color32::WHITE);
             let tag = Rect::from_min_size(r.min + Vec2::splat(4.0), g.size() + Vec2::new(10.0, 4.0));
             ui.painter().rect_filled(tag, 3.0, if selected { p.accent } else { Color32::from_black_alpha(140) });

@@ -10,11 +10,13 @@ mod export_view;
 mod hotkeys;
 mod idle;
 mod inspector;
+mod flash_overlay;
 mod library;
 mod live;
 mod program;
 mod script;
 mod smart_cut;
+mod sync_check;
 mod textures;
 mod theme;
 mod tray;
@@ -47,6 +49,10 @@ fn usage() {
         "Multicorder {version}\n\n\
          Usage: multicorder [options]\n\n\
          \x20 --selftest            record test picture and test tone to a file and measure A/V sync\n\
+         \x20 --selftest-sync       “Check Sync” on test picture and test tone: must come out at 0 ms\n\
+         \x20 --selftest-sync-click “Check Sync”, sound only: clicks from the speakers into a microphone\n\
+         \x20                       (--microphone NAME, --also NAME: a further microphone,\n\
+         \x20                       --advance MS: sound moved earlier, into a mix)\n\
          \x20 --demo                start with an example project of test signals (nothing is saved)\n\
          \x20 --mode edit|export    open in the edit or export area\n\
          \x20 --window-size WxH     size of the main window, e.g. 1440x900\n\
@@ -56,6 +62,7 @@ fn usage() {
          Environment:\n\
          \x20 MULTICORDER_LANG=en|de             language of the interface\n\
          \x20 MULTICORDER_AUDIO=pulse|pipewire   how sound is captured and played\n\
+         \x20 MULTICORDER_SYNC_SPEAKER=DEVICE    the output “Check Sync” clicks on\n\
          \x20 MULTICORDER_H264_ENCODER=x264enc   use this encoder instead of the graphics card's\n\
          \x20 WGPU_BACKEND=vulkan|gl             graphics API",
         version = env!("CARGO_PKG_VERSION")
@@ -93,6 +100,9 @@ fn main() -> anyhow::Result<()> {
     }
     if has("--selftest") {
         return selftest();
+    }
+    if has("--selftest-sync") || has("--selftest-sync-click") {
+        return selftest_sync(&args);
     }
     let script = match (value_of(&args, "--script"), value_of(&args, "--screenshot")) {
         (Some(text), _) => Some(script::parse(&text).map_err(|e| anyhow::anyhow!("--script: {e}"))?),
@@ -241,6 +251,119 @@ fn selftest() -> anyhow::Result<()> {
     let _ = std::fs::write(&path, &report);
     print!("{report}");
     println!("→ {}", path.display());
+    Ok(())
+}
+
+/// Checks of "Check Sync …" without a window (Mac: `SyncSelfTest.swift`):
+/// - `--selftest-sync`: test pattern flashes and test tone beeps (nothing visible or audible) –
+///   the whole measuring path must come out at 0 ms.
+/// - `--selftest-sync-click`: clicks from the output into a microphone, no flashes (audible) –
+///   how late a microphone hears a click that was due at a known moment. `--microphone NAME`
+///   picks one (a device name, part of it, or a device id such as a monitor source);
+///   `--advance MS` moves its sound earlier and listens to an output's mix of it as well: the
+///   click must still get there.
+/// Never saves anything; prints `SYNCTEST …` lines.
+fn selftest_sync(args: &[String]) -> anyhow::Result<()> {
+    use mc_engine::live_sync::{Phase, Signals};
+    use mc_engine::sources::SourceStatus;
+    use mc_engine::sync_analysis::SyncCheckOutcome;
+    use mc_model::{Media, NodeKind, Project};
+    use std::time::Duration;
+    let clicks = args.iter().any(|a| a == "--selftest-sync-click");
+    let mut engine = mc_engine::engine::Engine::new()?;
+    let mut p = Project::new("Sync Self Test");
+    let mut also = Vec::new();
+    let (signals, picture, sound, mix) = if clicks {
+        let sound = p.add_node(NodeKind::Microphone, None, [0.0, 0.0]);
+        let listed = mc_engine::devices::scan();
+        let named = |name: &String| {
+            listed
+                .microphones
+                .iter()
+                .find(|d| d.name.to_lowercase().contains(&name.to_lowercase()) || d.id == *name)
+                .cloned()
+                // not in the list (the monitor of an output, say): taken as a device id
+                .unwrap_or_else(|| mc_model::settings::DeviceRef { id: name.clone(), name: name.clone() })
+        };
+        let device = value_of(args, "--microphone").as_ref().map(named).or(listed.default_microphone.clone());
+        // `--also NAME`: a further microphone hears the same clicks
+        if let Some(device) = value_of(args, "--also").as_ref().map(named) {
+            let other = p.add_node(NodeKind::Microphone, Some(&format!("{} (also)", device.name)), [0.0, 0.0]);
+            p.node_mut(other).unwrap().settings.microphone.device = Some(device);
+            also.push(other);
+        }
+        let node = p.node_mut(sound).unwrap();
+        node.name = device.as_ref().map_or("Microphone".to_string(), |d| d.name.clone());
+        node.settings.microphone.device = device;
+        let mut mix = None;
+        if let Some(advance) = value_of(args, "--advance").and_then(|v| v.parse::<f64>().ok()) {
+            node.settings.microphone.sync_offset_ms = -advance;
+            let output = p.add_node(NodeKind::FileRecorder, Some("Mix"), [0.0, 0.0]);
+            p.connect(sound, output, Media::Audio).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            mix = Some(output);
+        }
+        (Signals::SpeakerOnly, None, sound, mix)
+    } else {
+        let picture = p.add_node(NodeKind::TestPattern, Some("Pattern"), [0.0, 0.0]);
+        let sound = p.add_node(NodeKind::TestTone, Some("Tone"), [0.0, 0.0]);
+        (Signals::TestSignals, Some(picture), sound, None)
+    };
+    // (the further microphone starts a moment later, as a capture of its own)
+    let mut first = p.clone();
+    first.nodes.retain(|n| !also.contains(&n.id));
+    engine.apply(&first);
+    std::thread::sleep(Duration::from_millis(730));
+    engine.apply(&p);
+    let name = |id| p.node(id).map(|n| n.name.clone()).unwrap_or_default();
+    println!("SYNCTEST mode {signals:?}, microphone {}, camera {}", name(sound), picture.map_or("-".into(), name));
+    for _ in 0..100 {
+        if picture.iter().chain([&sound]).all(|id| engine.status(*id) == Some(SourceStatus::Running)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    also.extend(mix);
+    let Some(check) = engine.start_sync_check(picture, sound, signals, &also) else {
+        anyhow::bail!("SYNCTEST FAILED: no sound from {} ({:?})", name(sound), engine.status(sound));
+    };
+    if let Some(speaker) = &check.speaker {
+        println!("SYNCTEST clicks on {}", speaker.name);
+    }
+    while check.is_running() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let details = check.details();
+    let list = |values: &[Option<f64>]| values.iter().map(|v| v.map_or("–".to_string(), |v| format!("{:+.1}", v * 1000.0))).collect::<Vec<_>>().join(" ");
+    println!("SYNCTEST picture ms: {}", list(&details.picture_delays));
+    println!("SYNCTEST sound ms: {}", list(&details.sound_delays));
+    for (id, delays) in also.iter().zip(&details.extra_sound_delays) {
+        println!("SYNCTEST also {} ms: {}", name(*id), list(delays));
+    }
+    if let Some(problem) = &details.problem {
+        println!("SYNCTEST no clicks: {problem}");
+    }
+    if picture.is_some() {
+        println!("SYNCTEST {} camera frames", details.luma.len());
+    }
+    let heard = |delays: &[Option<f64>]| delays.iter().flatten().count();
+    match check.phase() {
+        Phase::Finished(SyncCheckOutcome::Measured(m)) => {
+            println!("SYNCTEST sound behind picture {:+.1} ms, spread {:.1} ms, {} flashes", m.sound_behind_picture * 1000.0, m.spread * 1000.0, m.count);
+            // test signals are exact to the sample
+            anyhow::ensure!(m.sound_behind_picture.abs() < 0.002 && m.count == mc_engine::live_sync::FLASH_COUNT, "SYNCTEST FAILED: the test signals must come out at 0 ms on every flash");
+        }
+        Phase::Finished(SyncCheckOutcome::Failed(f)) if !clicks => anyhow::bail!("SYNCTEST FAILED: {f:?}"),
+        _ => {
+            // Sound only: nothing to compare with; what counts is that the clicks were heard
+            let all = mc_engine::live_sync::FLASH_COUNT;
+            anyhow::ensure!(heard(&details.sound_delays) == all, "SYNCTEST FAILED: {} of {all} clicks heard", heard(&details.sound_delays));
+            for (id, delays) in also.iter().zip(&details.extra_sound_delays) {
+                anyhow::ensure!(heard(delays) == all, "SYNCTEST FAILED: {} of {all} clicks in {}", heard(delays), name(*id));
+            }
+        }
+    }
+    println!("SYNCTEST PASSED");
     Ok(())
 }
 

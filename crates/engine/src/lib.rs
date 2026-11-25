@@ -35,4 +35,6 @@ pub mod export;
 pub mod transcription;
 pub mod guest;
 pub mod sync_check;
+pub mod sync_analysis;
+pub mod live_sync;
 pub mod vcam;

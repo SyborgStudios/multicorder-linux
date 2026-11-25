@@ -122,6 +122,18 @@ impl NodeKind {
         self.is_audio_effect() || self.is_video_effect()
     }
 
+    /// Sources that can be switched off on the node: they stop capturing, cost nothing and free
+    /// their device. Not guests (they have their invitation).
+    pub fn can_switch_off(self) -> bool {
+        use NodeKind::*;
+        matches!(self, Camera | Microphone | Screen | Window | SystemAudio | TestPattern | TestTone)
+    }
+
+    /// The power button in the node's header: effects are bypassed, sources stop.
+    pub fn has_power_switch(self) -> bool {
+        self.can_bypass() || self.can_switch_off()
+    }
+
     /// Hat eine eigene Anordnung (Composition): Ausgaben, Compositing und Gäste (Bild zum Gast).
     pub fn arranges_video(self) -> bool {
         self.has_program() || self == NodeKind::Guest

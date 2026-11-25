@@ -13,10 +13,14 @@ Free software under the GNU General Public License, version 3 or later – see [
 ## What it does
 
 - **Canvas:** drag sources from the library and connect them to outputs with cables. Every node
-  shows a live preview and levels. Re-plug cables, switch effects on and off, rearrange the whole
-  graph along its cables with one click (undo with Ctrl+Z).
+  shows a live preview and levels. Re-plug cables, switch sources and effects on and off with
+  the power button on the node, rearrange the whole graph along its cables with one click (undo
+  with Ctrl+Z).
 - **Sources:** cameras, microphones, screens, single windows, system audio, a test picture and a
-  test tone for setting up and checking sync.
+  test tone for setting up and checking sync. A source switched off on its node is not run at
+  all – no capture, no computing power, the camera is free for other programs – while its cables
+  and its place in the arrangements stay. A recording names the sources that are off when it
+  starts.
 - **Outputs:**
   - *File:* H.264 or HEVC with AAC or PCM, as MP4, MOV, M4A or WAV; landscape 16:9 or portrait
     9:16. Sound as a mix, as separate tracks per input, or both. Every project gets its own folder.
@@ -32,6 +36,12 @@ Free software under the GNU General Public License, version 3 or later – see [
   saved scenes; crop, corners, spacing, background. Fill or fit per picture – windows keep their
   shape and follow when they are resized.
 - **Mixer:** fader, mute, solo, pan and levels per input, master, monitoring on headphones.
+- **Check Sync:** optional, never needed to record – in the Recording menu and in the inspector
+  of a camera or microphone. Your screens turn dark and flash white six times while the
+  speakers click; the camera sees the light on your face, the microphone hears the
+  click, and Multicorder says how far the two are apart. One click sets the microphone's audio
+  delay (−400 to +500 ms; a negative one moves its sound earlier) and remembers it for that
+  microphone. What it can and cannot know on Linux is [below](#things-that-work-differently-on-linux).
 - **Effects:** background blur or replacement (person segmentation on this machine), mirror,
   filter looks, logo, text; *Clear Voice* (noise removal, rumble filter, levelling) with its delay
   compensated, so recordings stay in sync.
@@ -141,6 +151,8 @@ If a package name is wrong on your system, please open an issue.
 
 `multicorder --selftest` records six seconds of test signals and measures picture against sound;
 it also says which GStreamer plugins are missing, as does a notice when the app starts.
+`multicorder --selftest-sync` runs "Check Sync" on test picture and test tone, without a window
+or a sound; it has to come out at 0 ms.
 
 ### More
 
@@ -199,6 +211,18 @@ KeePassXC), never in the project file. Without a keyring a key lasts until Multi
 **Smart Cut** needs to know which captured window you are working in. Wayland tells a program
 neither that nor which window a capture shows, so Multicorder infers it: while you type or move
 the mouse, the captured window that is changing is the one in use.
+
+**Check Sync.** The Mac compares a camera and microphone with its own built-in pair, which
+Apple keeps in sync. A Linux machine has no pair it could trust like that. So the flash counts
+from the moment the desktop reports it on screen (Wayland's presentation feedback; under X11 a
+usual value is assumed), and the click from the moment it was due at the sound output. Monitors
+and speakers add delays of their own that nobody reports – a monitor 10–40 ms, speakers with
+sound processing as much – and the result is off by their difference; the dialog says so. It
+finds what matters (a Bluetooth microphone a tenth of a second late, a capture card's delay) and
+is no judge of the last 20 ms. The clicks come from the sound card's own speakers where it has
+some, as on a laptop – also while headphones are the default output – and from the default output
+otherwise; `MULTICORDER_SYNC_SPEAKER` names another one. The dark screens are surfaces of
+their own, one per screen; under X11 the main window flashes where it is instead.
 
 **System audio** is captured from the monitor of an output device. It contains everything that
 device plays – including Multicorder's own headphone monitoring, if that goes to the same device.
@@ -261,6 +285,15 @@ script; it does not touch the real desktop's portal):
 tools/capture-sandbox.sh tools/capture-test.sh
 ```
 
+"Check Sync" runs there too, without a camera, a microphone or a sound in the room: the app's
+screen flashes, a capture of that screen stands in for the camera, and the clicks go
+to a silent output made for the test (needs `pactl`):
+
+```sh
+tools/capture-sandbox.sh tools/sync-test.sh
+multicorder --selftest-sync-click --microphone NAME   # audible: the clicks alone, into a real microphone
+```
+
 ## Environment variables
 
 | Variable | Effect |
@@ -270,6 +303,7 @@ tools/capture-sandbox.sh tools/capture-test.sh
 | `MULTICORDER_H264_ENCODER`, `MULTICORDER_HEVC_ENCODER` | encoder to use, e.g. `x264enc` |
 | `MULTICORDER_SOFTWARE_DECODE=1` | do not use the graphics card for decoding in the editor |
 | `MULTICORDER_TEST_SCREEN=<PipeWire node>` | for tests: screen and window sources read this node instead of asking the desktop |
+| `MULTICORDER_SYNC_SPEAKER=<output device>` | the output "Check Sync" plays its clicks on |
 | `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
 | `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
 

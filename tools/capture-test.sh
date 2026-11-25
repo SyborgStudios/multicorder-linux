@@ -1,7 +1,8 @@
 #!/bin/bash
 # Screen and window capture end to end, through the desktop portal: pick, restart without being
-# asked again, a declined dialog, a window changing its size, choosing another, and the desktop
-# ending the capture. Runs on the throwaway desktop of capture-sandbox.sh, about two minutes:
+# asked again, switching the source off and on, a declined dialog, a window changing its size,
+# choosing another, and the desktop ending the capture. Runs on the throwaway desktop of
+# capture-sandbox.sh, about two minutes:
 #
 #   cargo build --release && tools/capture-sandbox.sh tools/capture-test.sh
 set -u
@@ -24,7 +25,7 @@ same() { # what is expected, a value, the value it must have
     if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1 ($2, expected $3)"; failures=$((failures + 1)); fi
 }
 asked() { wc -l < "$SANDBOX/picker.log"; }
-run() { timeout 90 "$app" "$@" 2>&1 | grep -E '^(status: source .(Screen|Window)|choose|delete|add)'; }
+run() { timeout 90 "$app" "$@" 2>&1 | grep -E '^(status: source .(Screen|Window)|status: .* is switched off|choose|delete|add|power)'; }
 # A window whose content keeps changing, with a class to pick it by
 open_window() {
     local loop='while :; do date +%T.%N; sleep 0.05; done'
@@ -52,6 +53,14 @@ same "the desktop asked once" "$(asked)" 1
 
 out=$(run --script "wait 6; status; quit")
 check "after a restart the same screen runs" "$out" 'Screen. Running, [1-9]'
+same "… without asking again" "$(asked)" 1
+
+# Switched off on its node, the capture ends; switched on, the same screen is back.
+out=$(run --script "wait 5; power screen off; wait 2; status; power screen on; wait 5; status; quit")
+off=$(echo "$out" | sed -n '/^power: .Screen. off/,/^power: .Screen. on/p')
+check "a screen switched off is not captured" "$off" 'Screen. is switched off'
+same "… and is no running source" "$(echo "$off" | grep -c 'status: source')" 0
+check "switched on, it runs again" "$(echo "$out" | sed -n '/^power: .Screen. on/,$p')" 'Screen. Running, [1-9]'
 same "… without asking again" "$(asked)" 1
 
 echo "window mc-first" > "$SANDBOX/pick"
