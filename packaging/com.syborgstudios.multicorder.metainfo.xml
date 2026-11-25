@@ -33,4 +33,18 @@
     <category>Recorder</category>
   </categories>
   <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.2.0" date="2026-11-25">
+      <description>
+        <ul>
+          <li>Compositing: combine pictures and sound once, then record or stream the result</li>
+          <li>Guests by link hear the host; "Bring into the Picture" makes a conversation of a guest's inputs</li>
+          <li>Sources switch off on their node: no capture, no computing power, the device is free</li>
+          <li>Check Sync measures a camera's picture against a microphone's sound and sets the audio delay</li>
+          <li>A microphone moved earlier (negative audio delay) is no longer silent in the recording</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-24"/>
+  </releases>
 </component>

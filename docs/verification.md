@@ -277,11 +277,14 @@ pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive
 
 ### Flatpak
 
-`tools/build-flatpak.sh` builds a bundle of 21 MB on the freedesktop 26.08 runtime (a quarter of
+`tools/build-flatpak.sh` builds a bundle of 22 MB on the freedesktop 26.08 runtime (a quarter of
 an hour). Installed for the user and run inside the sandbox on the development machine: the
 selftest (graphics-card encoder through the runtime's VA-API extension, 180 of 180 pictures,
 +1 ms), and the app itself – record, pause, stop, cut, export of test signals (take 0.0 ms,
 0 dropped).
+The bundle of release 0.2.0, inside the sandbox: the selftest again (+1 ms, 180 of 180), Check
+Sync on test signals (`--selftest-sync`, 0.0 ms on all six flashes), and the window by script –
+the test picture switched off and on with its power button's step, the Check Sync dialog opened.
 The window draws as outside the sandbox, the library lists the camera and the microphones, a
 microphone delivers, the virtual camera comes up as a PipeWire node, and with the right to own a
 name on the session bus the panel icon registers.
@@ -341,10 +344,10 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   itself were only ever seen on Arch. Nor was any of it tried on those distributions' own
   kernels, or with AMD or NVIDIA graphics.
 - **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
-  livestream, stream keys in the keyring, global shortcuts. The bundle of release 0.1.0 is older
-  than compositing, than the fixes for what a guest hears, than the power button for sources and
-  than Check Sync. The kernel module for the virtual
-  camera cannot be set up from inside a sandbox at all.
+  livestream, stream keys in the keyring, global shortcuts, a compositing, and Check Sync itself
+  with its dark screens and clicks. The kernel module for the virtual camera cannot be set up
+  from inside a sandbox at all.
+
 ## What testing changed
 
 Found by running, not by reading:
