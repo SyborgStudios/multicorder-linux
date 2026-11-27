@@ -3,7 +3,7 @@
 
 use super::{short_time, timecode, ClipEffectKind, DragItem, LibraryTab, TitlePreset};
 use crate::app::App;
-use crate::inspector::{background_fields, combo, filter_fields, labeled, logo_fields, section, text_fields};
+use crate::inspector::{background_fields, combo, filter_fields, labeled, logo_fields, logo_request, section, text_fields};
 use crate::theme::{self, Palette};
 use crate::widgets;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -366,6 +366,8 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
     };
     let mut changed = false;
     let mut key = String::new();
+    // "Choose …" of a logo clip was pressed
+    let mut choose_logo = false;
     section(ui, title, p, |ui| {
         if let Some(m) = c.media_id().and_then(|m| tl.media(m)) {
             ui.horizontal(|ui| {
@@ -413,7 +415,7 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
         }
         ClipContent::Logo(l) => {
             section(ui, "Logo", p, |ui| {
-                if logo_fields(ui, l, p) {
+                if logo_fields(ui, l, p, &mut choose_logo) {
                     changed = true;
                     key = format!("logo:{id}");
                 }
@@ -469,6 +471,9 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
                 }
             })
         });
+    }
+    if choose_logo {
+        app.ask(crate::dialogs::Purpose::ClipLogo(id), logo_request());
     }
 }
 

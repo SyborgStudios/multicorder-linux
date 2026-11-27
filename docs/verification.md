@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-187 automated tests pass (`cargo test`): 104 of the project model (ported from the Mac's), 75 of
-the engine, 8 of the app. One engine test uploads pictures to the real graphics card and reads
+195 automated tests pass (`cargo test`): 104 of the project model (ported from the Mac's), 77 of
+the engine, 14 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 ### Recording
@@ -128,6 +128,10 @@ and output happen to tick at the same moment. That was so before (it shows in ol
   Whether it is the nested test desktop or can happen on a real one is not known.
 - A microphone with a remembered delay, added from the library by a double-click, starts with it
   (−85 ms); one without starts at 0.
+- On the throwaway desktop's own screen (since 27 November it has one that nobody sees, see
+  "What testing changed"): all 14 checks pass in three runs; in the two whose figures were
+  noted, sound behind picture −8 and −10 ms, the microphone set 120 ms late found at +117 ms
+  both times, with less spread than before (4 to 14 ms).
 - Run again on 27 November, when the app's window had come down from 60 to 30 pictures a
   second: all 14 checks pass in four runs, but the figures sit lower – sound behind picture −17,
   −8, +1 and −3 ms; the microphone set 120 ms late found at +99 to +123 ms. That is the rig, not
@@ -211,6 +215,71 @@ and output happen to tick at the same moment. That was so before (it shows in ol
     and a microphone file that it starts independently of each other: picture − sound in the
     recorded guest was −7 ms on one day and +38 to +51 ms in seven runs on another.
 
+### File dialogs
+
+On the morning of 27 November the first recording with the new build ended the program: Record
+asked for the recordings folder, and the dialog call brought the app down (see "What testing
+changed"). Every file dialog of the app had done that since the Linux version began; none had
+ever been opened by a test. They are opened now, on the throwaway desktop, whose portal hands
+file dialogs to a script that answers them (`tools/dialog-test.sh`, 49 checks, all pass, run
+five times in the course of the day). The buttons are pressed where a pointer would press them:
+
+- **Record with no folder chosen** (the Record button itself): the desktop is asked for a
+  folder, starting in the videos folder; while the dialog is open the window goes on drawing,
+  says "Choose in your desktop's dialog …" and gives a picture of itself; the answer, two
+  seconds later, starts the recording, the take is in the chosen folder, and the folder is
+  remembered. A second recording asks nobody.
+- The dialog dismissed: no recording, no folder, the app runs on. The dialog closed by its
+  window instead of its Cancel button: the same. "Cancel" in the app's own waiting window while
+  the dialog is still open: the app stops waiting.
+- File › Choose Recordings Folder … and File › Show Recordings in File Manager (which asks first
+  when there is no folder, then shows it).
+- A file output's own folder from its inspector: it records there, without a recordings folder
+  and without asking for one. A logo's picture from the logo's inspector.
+- File › Save As … (the name typed without its ending gets one, the project takes the name) and
+  File › Open … (the project and its nodes are the ones of the file).
+- Import … in the edit: several files can be chosen, the file is in the edit's media.
+- Export: "Choose …" sets where this export goes and Export writes there; an export with no
+  folder at all asks for the recordings folder and goes on into it.
+- **A desktop without a file dialog** (the answering script stopped, as on a bare compositor
+  with no portal backend for files): the app is told so, says so, and records into
+  `Videos/Multicorder` all the same. (The first run of the suite's setup did this by accident:
+  the stand-in dialog was not registered yet.)
+
+And with the desktop's real dialog instead of the stand-in – the GTK file chooser this machine
+uses (`tools/dialog-gtk-test.sh`, 11 checks, pass three times in a row): Record, the dialog
+opens next to the app, the app is still there behind it, the folder is typed into the dialog's
+location bar, "Select" is pressed from the keyboard, the dialog closes, the app has the folder
+and records into it; then the dialog closed the way a window is closed – nothing chosen,
+nothing recorded, no folder taken in its place. (On a busy machine the keys of this test can
+come too early for the dialog; it then fails on its own account, the app just goes on waiting.)
+
+The project that was open when the program went down – the C270 through a filter and the RØDE
+into one file, a test picture into a second – recorded the same way (Record, the dialog
+answered, 20 s): 609 of 609 pictures in each of the two 1080p files, none dropped, the outputs
+33.3 ms apart with none late, the first file with the microphone's sound, no crash log.
+
+**The installed Flatpak on the real desktop**, started as the launcher starts it, Record
+triggered as the global shortcut does: the GTK dialog "Choose the folder for your recordings"
+came up and the app stayed; with the dialog's window closed again, no folder was set, nothing
+recorded, no crash log. (The first try of this, with the build before, is how the "closed by
+its window" fault was found – see "What testing changed". The app recorded the user's project
+for 38 s then: 1143 pictures in each of the two files, 30.0 a second.)
+
+### A walk through the whole interface
+
+`tools/tour-test.sh` goes over the interface with the pointer to find whatever else might end
+the program – judged only by this: the app does every step, ends by itself, and no thread
+leaves last words in the crash log. 17 runs of the app, 58 checks, all pass (three times):
+every kind of node added, each with its inspector drawn; every entry of the View, Help,
+Window, Recording, File and Edit menus, the five templates with the real camera and
+microphones among them; the toolbar's buttons, Record, Pause and Stop, the three modes, the
+live panel's arrangements, zoom, mute and solo; a take thrown away and one restarted; the
+banner after a take with "Cut Now"; the edit's tools, tabs and transport; Smart Cut with a
+rough cut made; the export sheet. Pictures of the states were looked at: the clicks land on
+what they are meant for. Left out: monitoring on headphones and the start of Check Sync (both
+would be heard and seen in the room), and inviting a guest (the network).
+
 ### Recordings folder
 
 There is no pre-set folder any more; the app was driven through the cases by its script, with a
@@ -260,7 +329,9 @@ Driven by its script mode (`--script`), with a picture of the window at every st
 - Global shortcuts: with the desktop entry installed, the compositor lists all seven, and
   triggering `record-stop` through it starts and stops a recording.
 - Under X11 (XWayland) the app starts and records. With OpenGL forced, it switches to XWayland
-  and works there.
+  and works there. (Again on 27 November, with pictures now read back on the files' threads:
+  the selftest with OpenGL writes 180 of 180 pictures at +1 ms; the app under X11 draws its 30
+  frames a second, records, cuts and exports; with OpenGL it records 125 pictures in 4.2 s.)
 - With only the plugins this system had before (no encoders, no muxers), the app starts, says
   what to install, and `--selftest` lists it per feature.
 - Compositing, with the script clicking where a pointer would (`click`, `rightclick`): a
@@ -357,6 +428,15 @@ pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive
 
 ### Flatpak
 
+On 27 November, with the bundle built from that day's code and installed: the selftest inside
+the sandbox (180 of 180 pictures, +1 ms); three 1080p files at once from the app with its
+window open, 10 s (304 of 304 pictures in each, every flash at +1 ms, the interface at 29.6
+frames a second); the virtual microphone – listed on the host, a recorder outside the sandbox
+gets its beeps, and the app notices the listener and holds the camera's pictures back (it
+could not ask the sound server at first, see "What testing changed"); the folder dialog and a
+folder from the document portal as described under "File dialogs" and "Not checked". A folder
+that comes through the document portal is shown in the app where it really is.
+
 `tools/build-flatpak.sh` builds a bundle of 22 MB on the freedesktop 26.08 runtime (a quarter of
 an hour). Installed for the user and run inside the sandbox on the development machine: the
 selftest (graphics-card encoder through the runtime's VA-API extension, 180 of 180 pictures,
@@ -415,10 +495,15 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   on this machine gets from the two devices. Nor was it tried on a system without the
   PulseAudio protocol (the app then cannot tell whether somebody listens, and holds the
   pictures back whenever the microphone is offered), or with two Multicorders running.
-- **The dialog for the recordings folder**, with a hand: the script chooses the folder the way
-  the dialog's answer does. In the Flatpak, a folder outside the videos folder reaches the
-  sandbox through the document portal and would show as a path under `/run/user/…/doc`.
-- Dialogs for opening and saving files, importing media, and drag and drop – they need a hand.
+- **A folder chosen by hand in the Flatpak's dialog.** What was run: the dialog opening from
+  the installed Flatpak on the real desktop (see "File dialogs"), and a folder outside the
+  sandbox handed to the app the way the dialog does it – exported through the document portal
+  (`flatpak document-export`) – recorded and exported into, the files being where the folder
+  really is. The click in between was not made.
+- Drag and drop of files onto the window – it needs a hand. (File dialogs used to be listed
+  here as well, and with them a crash stayed unseen; see "File dialogs".) The file dialogs of
+  other desktops – KDE's, GNOME's own – and a dialog parented to the app's window: here it is a
+  window of its own, which a tiling desktop places next to the app.
 - A guest sharing their screen; a full stream to Twitch or YouTube with a real key.
 - A person as guest, on another computer and network: what was tried is a browser on this
   machine. Smart Cut following who speaks in a compositing (it runs the same code as for an
@@ -436,14 +521,41 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   kernels, or with AMD or NVIDIA graphics.
 - **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
   livestream, stream keys in the keyring, global shortcuts, a compositing, and Check Sync itself
-  with its dark screens and clicks. Nor, so far, anything of 27 November inside the sandbox: the
-  virtual microphone, the recordings folder, three files at once. The kernel module for the virtual camera cannot be set up
+  with its dark screens and clicks. The kernel module for the virtual camera cannot be set up
   from inside a sandbox at all.
 
 ## What testing changed
 
 Found by running, not by reading:
 
+- A dialog closed by its window – the close button, or the desktop's shortcut for closing
+  windows – was taken for a desktop without dialogs: the app said so, set
+  `Videos/Multicorder` as the recordings folder and started recording. Found on the real
+  desktop, by the check of the installed Flatpak closing the dialog that way; the recording it
+  started was stopped, its two files are in the trash, the settings as before. The portal
+  says the same thing in both cases ("ended some other way"); they are told apart by time now:
+  the answer of a missing dialog comes at once, a person takes longer.
+- The throwaway desktop's window can lie under another window, and a desktop redraws a
+  covered window once a second: every scripted run then crawled and timed out, and for a while
+  it looked as if opening the Edit menu hung the app (`MULTICORDER_TIMING` showed 1.0 frames a
+  second). The throwaway desktop now draws on a screen of its own that needs no window.
+- **Every file dialog ended the program.** Found by the user, with the first recording on
+  27 November – not by a test: file dialogs stood under "Not checked – they need a hand", and
+  since that day the first recording opens one. The dialog library's waiting calls need the
+  async runtime on the thread that calls them, and the interface's thread has none: "there is
+  no reactor running", a panic, and the window is gone – no crash dump, nothing in the journal.
+  Open, Save As, a file output's folder, a logo's picture and Import had done the same since the
+  first version. Dialogs are now asked for on the runtime and their answers taken up frames
+  later, with the window drawing meanwhile (waiting would also have kept it from answering the
+  desktop); the portal is asked directly, which tells a dismissed dialog from a desktop that
+  has none; a test fails if a waiting dialog call comes back into the code; and a panic now
+  leaves its last words in `~/.local/state/multicorder/crash.log`.
+- With no file dialog on the desktop at all, the new recordings folder could never have been
+  chosen and nothing could have been recorded. Recordings then go to `Videos/Multicorder`.
+- Inside the Flatpak the app could not ask whether somebody listens to the virtual microphone,
+  and held the camera's pictures back all the time: the sound server refuses a greeting without
+  the 256 bytes of a cookie, whatever they are, and the sandbox has no cookie file where it is
+  looked for. The journal had it ("AUTH … Invalid argument", every five seconds).
 - Three recordings at once lost pictures as soon as anything else drew on the graphics card,
   the app's own window included. Each output waited in its own thread until the graphics card
   had handed its picture back, and with three outputs and a window queueing there, that wait

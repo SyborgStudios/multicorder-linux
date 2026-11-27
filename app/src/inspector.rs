@@ -301,14 +301,15 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                 ui.label(egui::RichText::new(shown).font(theme::regular(10.5)).color(p.secondary));
                 ui.horizontal(|ui| {
                     if ui.button(tr("Wählen …", "Choose …")).on_hover_text(tr("Ein eigener Ordner für diese Ausgabe", "A folder of its own for this output")).clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().set_directory(folder.clone().unwrap_or_else(mc_engine::locations::suggested_start)).pick_folder() {
-                            f.folder = Some(dir.to_string_lossy().to_string());
-                            changed = true;
-                        }
+                        let request = crate::dialogs::Request::folder()
+                            .title(tr("Ordner für diese Ausgabe wählen", "Choose the folder for this output"))
+                            .start(folder.clone().unwrap_or_else(mc_engine::locations::suggested_start));
+                        app.ask(crate::dialogs::Purpose::OutputFolder(id), request);
                     }
                     if ui.button(ph::FOLDER_OPEN).on_hover_text(tr("Im Dateimanager zeigen", "Show in File Manager")).clicked() {
-                        // Nothing chosen yet (no folder of its own, no recordings folder): ask for it.
-                        if let Some(folder) = folder.clone().or_else(|| app.choose_recordings_folder()) {
+                        // Nothing chosen yet (no folder of its own, no recordings folder): asked
+                        // for, and shown once it is chosen.
+                        if let Some(folder) = folder.clone().or_else(|| app.recordings_folder_or_ask(crate::dialogs::Then::Show)) {
                             let _ = std::fs::create_dir_all(&folder);
                             mc_engine::platform::open(&folder);
                         }
@@ -542,7 +543,13 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                 }
                 match k {
                     NodeKind::FilterEffect => changed |= filter_fields(ui, &mut s.filter_effect),
-                    NodeKind::LogoOverlay => changed |= logo_fields(ui, &mut s.logo_overlay, p),
+                    NodeKind::LogoOverlay => {
+                        let mut choose = false;
+                        changed |= logo_fields(ui, &mut s.logo_overlay, p, &mut choose);
+                        if choose {
+                            app.ask(crate::dialogs::Purpose::NodeLogo(id), logo_request());
+                        }
+                    }
                     NodeKind::TextOverlay => changed |= text_fields(ui, &mut s.text_overlay, p),
                     NodeKind::BackgroundEffect => changed |= background_fields(ui, &mut s.background_effect, p),
                     NodeKind::VoiceCleanup => {
@@ -667,22 +674,20 @@ pub fn filter_fields(ui: &mut egui::Ui, f: &mut FilterEffectSettings) -> bool {
     changed
 }
 
-pub fn logo_fields(ui: &mut egui::Ui, l: &mut LogoOverlaySettings, p: &Palette) -> bool {
+/// The dialog for a logo's picture.
+pub fn logo_request() -> crate::dialogs::Request {
+    crate::dialogs::Request::file().title(tr("Bild für das Logo wählen", "Choose the picture for the logo")).filter(tr("Bilder", "Images"), &["png", "jpg", "jpeg"])
+}
+
+/// `choose`: "Choose …" was pressed – the caller opens the dialog for the picture (`logo_request`),
+/// whose answer reaches the node or clip later.
+pub fn logo_fields(ui: &mut egui::Ui, l: &mut LogoOverlaySettings, p: &Palette, choose: &mut bool) -> bool {
     let mut changed = false;
         let file = l.logo.clone().unwrap_or_else(|| tr("Kein Logo", "No logo").into());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(file).font(theme::regular(11.0)).color(p.secondary));
             if ui.button(tr("Wählen …", "Choose …")).clicked() {
-                if let Some(path) = rfd::FileDialog::new().add_filter(tr("Bilder", "Images"), &["png", "jpg", "jpeg"]).pick_file() {
-                    let folder = mc_engine::overlay_image::logos_folder();
-                    let _ = std::fs::create_dir_all(&folder);
-                    if let Some(name) = path.file_name() {
-                        if std::fs::copy(&path, folder.join(name)).is_ok() {
-                            l.logo = Some(name.to_string_lossy().to_string());
-                            changed = true;
-                        }
-                    }
-                }
+                *choose = true;
             }
         });
         changed |= position_grid(ui, &mut l.position, p);

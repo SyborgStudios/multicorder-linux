@@ -5,6 +5,7 @@ mod app;
 mod canvas;
 mod compact;
 mod desktop;
+mod dialogs;
 mod editor;
 mod export_view;
 mod hotkeys;
@@ -81,7 +82,29 @@ fn parse_size(text: &str) -> Option<[f32; 2]> {
     (w >= 320.0 && h >= 240.0).then_some([w, h])
 }
 
+/// A panic ends the program. What it said goes to the terminal – which a program started from
+/// the launcher does not have – and, so that such an end leaves a trace, with where it happened
+/// into `~/.local/state/multicorder/crash.log`.
+fn note_panics() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let entry = format!(
+            "Multicorder {} – {}\n{info}\n{}\n\n",
+            env!("CARGO_PKG_VERSION"),
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        let folder = mc_engine::platform::state_dir();
+        let _ = std::fs::create_dir_all(&folder);
+        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("crash.log")) {
+            let _ = std::io::Write::write_all(&mut log, entry.as_bytes());
+        }
+        usual(info);
+    }));
+}
+
 fn main() -> anyhow::Result<()> {
+    note_panics();
     desktop::detect_language();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |flag: &str| args.iter().any(|a| a == flag);

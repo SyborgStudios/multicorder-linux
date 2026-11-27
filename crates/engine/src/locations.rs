@@ -97,13 +97,44 @@ pub fn resolve_folder(s: &FileRecorderSettings) -> Option<PathBuf> {
     }
 }
 
-/// A folder as people read it: `~/Videos/Recordings`.
+/// A folder as people read it: `~/Videos/Recordings`. A folder that reaches a sandboxed app
+/// (Flatpak) through the document portal is shown where it really is, not as the
+/// `/run/user/…/doc/…` it is reached by.
 pub fn display_path(folder: &Path) -> String {
+    let real = std::env::var_os("XDG_RUNTIME_DIR").and_then(|runtime| portal_origin(Path::new(&runtime), folder));
+    let folder = real.as_deref().unwrap_or(folder);
     match folder.strip_prefix(crate::platform::home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => folder.display().to_string(),
     }
+}
+
+/// Where a path below the document portal's folder (`<runtime>/doc/<id>/<name>/…`) really is:
+/// the portal notes the origin of what it exports in an attribute of the exported file or folder.
+/// `None`: not such a path, or a portal too old to say.
+fn portal_origin(runtime: &Path, folder: &Path) -> Option<PathBuf> {
+    let documents = runtime.join("doc");
+    let mut below = folder.strip_prefix(&documents).ok()?.components();
+    let exported = documents.join(below.next()?).join(below.next()?);
+    let origin = attribute(&exported, c"user.document-portal.host-path")?;
+    Some(below.fold(origin, |path, part| path.join(part)))
+}
+
+/// An extended attribute of a file that holds a path.
+fn attribute(path: &Path, name: &std::ffi::CStr) -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let file = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut value = vec![0u8; 4096];
+    let length = unsafe { libc::getxattr(file.as_ptr(), name.as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    if length <= 0 {
+        return None;
+    }
+    value.truncate(length as usize);
+    while value.last() == Some(&0) {
+        value.pop();
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(value)))
 }
 
 /// Tests that touch the remembered folder run one after the other, each with a settings file of
@@ -204,6 +235,28 @@ mod tests {
             assert_eq!(json["somethingElse"], 7);
             assert_eq!(json[KEY], folder.to_string_lossy().as_ref());
         });
+    }
+
+    #[test]
+    fn a_folder_from_the_document_portal_is_shown_where_it_really_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let runtime = std::env::temp_dir().join(format!("mc-runtime-{}", uuid::Uuid::new_v4()));
+        let exported = runtime.join("doc").join("Tcmr18rJ").join("Takes");
+        std::fs::create_dir_all(exported.join("Example")).unwrap();
+        // not below the portal's folder, or nothing said about it: as it is
+        assert_eq!(portal_origin(&runtime, Path::new("/mnt/disk/takes")), None);
+        assert_eq!(portal_origin(&runtime, &exported), None);
+        assert_eq!(portal_origin(&runtime, &runtime.join("doc")), None);
+        // what the portal notes on what it exports
+        let file = std::ffi::CString::new(exported.as_os_str().as_bytes()).unwrap();
+        let origin = b"/home/u/Disk/Takes";
+        let set = unsafe { libc::setxattr(file.as_ptr(), c"user.document-portal.host-path".as_ptr(), origin.as_ptr().cast(), origin.len(), 0) };
+        // (a file system without such attributes cannot show this)
+        if set == 0 {
+            assert_eq!(portal_origin(&runtime, &exported), Some(PathBuf::from("/home/u/Disk/Takes")));
+            assert_eq!(portal_origin(&runtime, &exported.join("Example")), Some(PathBuf::from("/home/u/Disk/Takes/Example")));
+        }
+        let _ = std::fs::remove_dir_all(runtime);
     }
 
     #[test]

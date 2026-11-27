@@ -92,6 +92,15 @@ microphones when they start.
 into a folder the user chooses; there is no pre-set one. In the app: *File › Choose Recordings
 Folder …*. For scripts and trial runs: `MULTICORDER_RECORDINGS=/some/folder`.
 
+**"This desktop has no file dialog."** File dialogs come from a portal backend:
+`xdg-desktop-portal-gtk`, `-kde` or `-gnome`, next to the one of the desktop (Hyprland's and
+wlroots' own backends have none). Without one, recordings go to `Videos/Multicorder`; opening
+and saving projects needs the backend installed.
+
+**The program closes by itself.** Version 0.2.0 and the builds before it did so whenever a file
+dialog was to open (Open, Save As, a folder, a logo, Import) - update. For anything else: its
+last words are in `~/.local/state/multicorder/crash.log`; send that along.
+
 **No sound from a microphone, or the wrong device.** `MULTICORDER_AUDIO=pipewire` or `=pulse`
 switches how sound is captured; `pactl list short sources` shows what the system offers.
 

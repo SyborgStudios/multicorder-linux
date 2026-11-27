@@ -5,19 +5,29 @@
 #   tools/capture-sandbox.sh tools/capture-test.sh
 #   tools/capture-sandbox.sh ./target/release/examples/sources --screen
 #
-# It starts a nested Hyprland (a window on your desktop), a private session bus and, on that
-# bus, xdg-desktop-portal with Hyprland's backend, whose share picker is replaced by a script
-# that answers by itself. What it answers is read from $SANDBOX/pick each time it is asked:
+# It starts a nested Hyprland, a private session bus and, on that bus, xdg-desktop-portal with
+# Hyprland's backend, whose share picker is replaced by a script that answers by itself. What it
+# answers is read from $SANDBOX/pick each time it is asked:
 #
 #   screen          the sandbox's only screen (the default)
 #   window          the first window – "window CLASS": one whose class contains CLASS
 #   cancel          nothing, as if the dialog had been dismissed
 #
+# File dialogs (open, save, choose a folder) are answered the same way, from $SANDBOX/dialog –
+# see tools/dialog-answers.py – and noted in $SANDBOX/dialog.log.
+#
+# The throwaway desktop has a screen of its own that nobody sees (1100 × 734, drawn 60 times a
+# second whatever your desktop is doing). SANDBOX_WINDOW=1 shows it in a window on your desktop
+# instead, to watch – what runs inside then only draws at speed while that window is in view:
+# covered by another window, a desktop redraws it once a second, and tests time out.
+#
 # Every question is noted in $SANDBOX/picker.log. Sound and PipeWire are the real ones. Runtime,
 # configuration, data, state and video folders are the sandbox's, so projects, recordings and
 # restore tokens written inside never reach yours. SANDBOX_KEEP=1 keeps the folder afterwards.
 #
-# Needs: Hyprland, xdg-desktop-portal, xdg-desktop-portal-hyprland, dbus-run-session, python3.
+# Needs: Hyprland, xdg-desktop-portal, xdg-desktop-portal-hyprland, dbus-run-session, python3
+# (with python-dbus and PyGObject for the file dialogs; without them a dialog cannot be shown,
+# which the app has to cope with too).
 #
 # The order matters: the whole environment is the sandbox's *before* the bus is started, because
 # whatever the bus starts by itself later (document portal, permission store, the portal backend
@@ -61,6 +71,7 @@ if [ "${1:-}" != "--inside" ]; then
         config=$SANDBOX/config/hypr/hyprland.lua
         cat > "$config" << 'EOF'
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+hl.monitor({ output = "HEADLESS-1", mode = "1100x734@60", position = "auto", scale = 1 })
 hl.config({
     xwayland = { enabled = false },
     animations = { enabled = false },
@@ -71,6 +82,7 @@ EOF
         config=$SANDBOX/config/hypr/hyprland.conf
         cat > "$config" << 'EOF'
 monitor = , preferred, auto, 1
+monitor = HEADLESS-1, 1100x734@60, auto, 1
 xwayland { enabled = false }
 animations { enabled = false }
 misc { disable_hyprland_logo = true
@@ -85,6 +97,33 @@ screencopy {
 }
 EOF
     printf '[preferred]\ndefault=hyprland\n' > "$SANDBOX/config/xdg-desktop-portal/portals.conf"
+    # File dialogs are answered by tools/dialog-answers.py from $SANDBOX/dialog, where python can
+    # run it. The portal then reads its backends from the sandbox alone: Hyprland's and this one.
+    # SANDBOX_DIALOGS=gtk: the real dialogs of xdg-desktop-portal-gtk instead, in the sandbox's
+    # window – for somebody (or something that types, see tools/dialog-test.sh) to answer.
+    if [ "${SANDBOX_DIALOGS:-}" = gtk ]; then
+        mkdir -p "$SANDBOX/portals"
+        for dir in /usr/share /usr/local/share; do
+            for portal in hyprland gtk; do
+                [ -e "$dir/xdg-desktop-portal/portals/$portal.portal" ] && cp "$dir/xdg-desktop-portal/portals/$portal.portal" "$SANDBOX/portals/"
+            done
+        done
+        printf 'org.freedesktop.impl.portal.FileChooser=gtk\n' >> "$SANDBOX/config/xdg-desktop-portal/portals.conf"
+        cp "$SANDBOX/config/xdg-desktop-portal/portals.conf" "$SANDBOX/portals/portals.conf"
+        export XDG_DESKTOP_PORTAL_DIR=$SANDBOX/portals
+    elif python3 -c 'import dbus, dbus.service, gi' 2> /dev/null; then
+        mkdir -p "$SANDBOX/portals"
+        for dir in /usr/share /usr/local/share; do
+            [ -e "$dir/xdg-desktop-portal/portals/hyprland.portal" ] && cp "$dir/xdg-desktop-portal/portals/hyprland.portal" "$SANDBOX/portals/"
+        done
+        printf '[portal]\nDBusName=org.freedesktop.impl.portal.desktop.multicorder_test\nInterfaces=org.freedesktop.impl.portal.FileChooser\n' > "$SANDBOX/portals/multicorder-test.portal"
+        printf 'org.freedesktop.impl.portal.FileChooser=multicorder-test\n' >> "$SANDBOX/config/xdg-desktop-portal/portals.conf"
+        # (with this variable set, the portal reads its configuration from that folder too)
+        cp "$SANDBOX/config/xdg-desktop-portal/portals.conf" "$SANDBOX/portals/portals.conf"
+        export XDG_DESKTOP_PORTAL_DIR=$SANDBOX/portals
+        echo cancel > "$SANDBOX/dialog"
+        : > "$SANDBOX/dialog.log"
+    fi
     # The picker's answer, in the format Hyprland's portal backend reads from its picker.
     cat > "$SANDBOX/picker" << 'EOF'
 #!/bin/bash
@@ -130,7 +169,19 @@ EOF
         exit 2
     fi
     sleep 1
-    hyprctl monitors -j | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["name"])' > "$SANDBOX/output"
+    monitor_names() { hyprctl monitors -j | python3 -c 'import json, sys; print(" ".join(m["name"] for m in json.load(sys.stdin)))'; }
+    # A screen of its own instead of the window on the real desktop: what is drawn there does not
+    # depend on whether that window can be seen, and no window gets in anybody's way.
+    if [ -z "${SANDBOX_WINDOW:-}" ]; then
+        shown=$(monitor_names)
+        if hyprctl output create headless > /dev/null 2>&1; then
+            sleep 0.5
+            for name in $shown; do hyprctl output remove "$name" > /dev/null 2>&1; done
+            sleep 0.5
+        fi
+    fi
+    monitor_names | cut -d' ' -f1 > "$SANDBOX/output"
+    [ -s "$SANDBOX/output" ] || { echo "capture-sandbox: the nested compositor has no screen" >&2; kill $compositor 2> /dev/null; exit 2; }
 
     dbus-run-session -- "$0" --inside "$@"
     status=$?
@@ -165,6 +216,11 @@ shift
 case "$XDG_RUNTIME_DIR" in "$SANDBOX/rt") ;; *) echo "capture-sandbox: not inside the sandbox" >&2; exit 99 ;; esac
 "$(find_portal xdg-desktop-portal-hyprland)" > "$SANDBOX/portal-backend.log" 2>&1 &
 export SANDBOX_PORTAL_BACKEND=$!
+dialogs=
+if [ -e "$SANDBOX/dialog" ]; then
+    python3 "$(dirname "$0")/dialog-answers.py" > "$SANDBOX/dialog-answers.log" 2>&1 &
+    dialogs=$!
+fi
 sleep 1
 "$(find_portal xdg-desktop-portal)" > "$SANDBOX/portal.log" 2>&1 &
 frontend=$!
@@ -180,7 +236,7 @@ for environ in /proc/[0-9]*/environ; do
     fi
 done
 sleep 0.5
-kill $frontend 2> /dev/null
+kill $frontend $dialogs 2> /dev/null
 # Hyprland's portal backend does not take being asked to stop well (it crashes in its Wayland
 # clean-up and leaves a crash dump each time), so it is taken down without notice – the one
 # started here and any the bus started again after a test stopped the first.

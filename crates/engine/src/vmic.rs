@@ -167,7 +167,7 @@ fn watch(shared: Arc<Shared>) {
     let mut absent = 0u32;
     while !shared.stop.load(Ordering::SeqCst) {
         if client.is_none() && tries.is_multiple_of(10) {
-            client = pulseaudio::Client::from_env(c"Multicorder").ok();
+            client = connect();
         }
         tries = tries.wrapping_add(1);
         let found = match &client {
@@ -207,6 +207,25 @@ fn watch(shared: Arc<Shared>) {
     }
 }
 
+/// The length a PulseAudio cookie has.
+const COOKIE_LENGTH: usize = 256;
+
+/// The cookie to greet the sound server with: the user's, where there is one to read. PipeWire's
+/// server takes any, but insists on the length – and in a sandbox (Flatpak) there is the socket
+/// and no cookie file where it is usually looked for. Without this the app could not ask who is
+/// listening there, and held the camera's pictures back all the time.
+fn cookie(found: Option<Vec<u8>>) -> Vec<u8> {
+    found.filter(|c| c.len() == COOKIE_LENGTH).unwrap_or_else(|| vec![0; COOKIE_LENGTH])
+}
+
+/// A connection to the sound server over the PulseAudio protocol (`None`: there is none).
+fn connect() -> Option<pulseaudio::Client> {
+    let socket = std::os::unix::net::UnixStream::connect(pulseaudio::socket_path_from_env()?).ok()?;
+    let in_config = std::env::var_os("XDG_CONFIG_HOME").map(|c| std::path::PathBuf::from(c).join("pulse/cookie"));
+    let found = in_config.into_iter().chain(pulseaudio::cookie_path_from_env()).find_map(|path| std::fs::read(path).ok());
+    pulseaudio::Client::new_unix(c"Multicorder", socket, Some(cookie(found))).ok()
+}
+
 /// Is a program recording from our microphone? `Ok(None)`: the server does not list it;
 /// `Err`: the server did not answer.
 fn source_state(client: &pulseaudio::Client) -> Result<Option<bool>, ()> {
@@ -232,6 +251,16 @@ mod tests {
         // takes a moment through the sound server.
         assert!((delay(0.12) - 0.17).abs() < 1e-9);
         assert!(delay(0.12) < crate::vcam::MAXIMUM_DELAY);
+    }
+
+    #[test]
+    fn the_sound_server_is_greeted_with_a_cookie_of_the_right_length() {
+        // the user's own
+        assert_eq!(cookie(Some(vec![7; COOKIE_LENGTH])), vec![7; COOKIE_LENGTH]);
+        // none to read (a sandbox), or something that is no cookie: PipeWire's server wants the
+        // length, whatever is in it
+        assert_eq!(cookie(None), vec![0; COOKIE_LENGTH]);
+        assert_eq!(cookie(Some(Vec::new())), vec![0; COOKIE_LENGTH]);
     }
 
     #[test]

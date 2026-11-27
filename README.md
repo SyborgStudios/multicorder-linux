@@ -207,6 +207,13 @@ protocol; where that is not there, the pictures are held back whenever the micro
 offered. Keep the meeting's own sound (system audio) out of that output, or the others hear
 themselves; for music, switch off noise suppression in the meeting app.
 
+**File dialogs** – choosing the recordings folder, opening and saving a project, importing
+media – are the desktop's own, asked for through its portal. While one is open, Multicorder's
+window says so and waits; "Cancel" there stops the waiting if the dialog got lost behind
+something. A bare compositor may have no file dialog at all (it comes with a portal backend such
+as `xdg-desktop-portal-gtk` or `-kde`): Multicorder then says so, and recordings go to
+`Videos/Multicorder` so that recording does not depend on it.
+
 **Global shortcuts** go through the desktop's GlobalShortcuts portal, which only serves installed
 programs: the desktop entry has to be there (`tools/install.sh`). KDE and GNOME then ask you to
 confirm the keys (Ctrl+Alt+Shift+R record/stop, +P pause, +1–5 arrangement). Hyprland wants them
@@ -306,10 +313,27 @@ MULTICORDER_RECORDINGS=/tmp/takes multicorder --demo --script "wait 2; record; w
 
 Screen and window capture can be tried without anyone answering the share dialog, on a throwaway
 desktop (a nested Hyprland with its own session bus and portal, whose picker is answered by a
-script; it does not touch the real desktop's portal):
+script; it does not touch the real desktop's portal, and it draws on a screen of its own that
+opens no window on yours):
 
 ```sh
 tools/capture-sandbox.sh tools/capture-test.sh
+```
+
+File dialogs are tried there as well – every place of the app that opens one, the buttons
+pressed where a pointer would press them, the dialogs answered by a script
+(`tools/dialog-answers.py`), and once with the real GTK dialog, typed into:
+
+```sh
+tools/capture-sandbox.sh tools/dialog-test.sh
+SANDBOX_DIALOGS=gtk tools/capture-sandbox.sh tools/dialog-gtk-test.sh
+```
+
+And a walk over the whole interface with the pointer – every kind of node, every menu entry,
+the toolbar, the edit's tools – that asks only whether the program survives it:
+
+```sh
+tools/capture-sandbox.sh tools/tour-test.sh
 ```
 
 "Check Sync" runs there too, without a camera, a microphone or a sound in the room: the app's
@@ -333,6 +357,9 @@ multicorder --selftest-sync-click --microphone NAME   # audible: the clicks alon
 | `MULTICORDER_SYNC_SPEAKER=<output device>` | the output "Check Sync" plays its clicks on |
 | `MULTICORDER_RECORDINGS=<folder>` | record and export into this folder and ask for none (scripts, trial runs) |
 | `MULTICORDER_TIMING=1` | print how evenly outputs and interface draw (to stderr) |
+
+If Multicorder ever ends by itself, what it said last is in `~/.local/state/multicorder/crash.log`
+(in the Flatpak: `~/.var/app/com.syborgstudios.multicorder/.local/state/multicorder/`).
 | `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
 | `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
 

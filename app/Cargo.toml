@@ -30,7 +30,6 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 libc = "0.2"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 egui-phosphor = { version = "0.9", features = ["fill"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 ksni = "0.3"
 trash = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

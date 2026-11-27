@@ -99,6 +99,10 @@ pub struct App {
     pub(crate) sync: Option<crate::sync_check::SyncCheckUi>,
     /// `--script`: start the check of the open dialog with the next frame
     pub(crate) sync_requested: bool,
+    /// The dialog of the desktop that is open (choose a folder, open a file …)
+    pub dialogs: crate::dialogs::Dialogs,
+    /// `--script`: the script may open dialogs of the desktop (something answers them)
+    pub(crate) script_dialogs: bool,
 }
 
 /// An example project of test signals: test picture and test tone into a file output.
@@ -219,6 +223,8 @@ impl App {
             injected: Default::default(),
             sync: None,
             sync_requested: false,
+            dialogs: Default::default(),
+            script_dialogs: false,
             launch,
         }
     }
@@ -235,6 +241,7 @@ impl App {
             || self.editor.is_importing()
             || matches!(self.editor.export.status, crate::export_view::ExportStatus::Exporting(..))
             || self.sync.as_ref().is_some_and(|s| s.is_running())
+            || self.dialogs.is_open()
     }
 
     /// Viermal pro Sekunde: die Bildformen der Quellen an die Anordnungen geben – Fenster und
@@ -296,51 +303,20 @@ impl App {
         }
     }
 
-    // ---------- Recordings folder ----------
-
-    /// Ask for the recordings folder in the desktop's dialog and remember it. `None`: cancelled.
-    /// (A script answers no dialogs: it names the folder with `folder PATH` or in
-    /// `MULTICORDER_RECORDINGS`.)
-    pub fn choose_recordings_folder(&mut self) -> Option<PathBuf> {
-        if self.script.is_some() {
-            println!("folder: NOT chosen – a script cannot answer the dialog (use “folder PATH” or MULTICORDER_RECORDINGS)");
-            return None;
-        }
-        let dir = rfd::FileDialog::new()
-            .set_title(tr(
-                "Ordner für deine Aufnahmen wählen – jedes Projekt bekommt darin einen eigenen Ordner",
-                "Choose the folder for your recordings – each project gets a folder of its own inside",
-            ))
-            .set_directory(mc_engine::locations::suggested_start())
-            .pick_folder()?;
-        if !mc_engine::locations::set_default_folder(&dir) {
-            self.toast(tr("Dieser Ordner lässt sich nicht verwenden.", "This folder can't be used."));
-            return None;
-        }
-        // the list of the project's files is somewhere else now
-        self.editor.export.rescan();
-        Some(dir)
-    }
-
-    /// The recordings folder; asks for it the first time.
-    pub fn require_recordings_folder(&mut self) -> Option<PathBuf> {
-        mc_engine::locations::default_folder().or_else(|| self.choose_recordings_folder())
-    }
-
     // ---------- Transport ----------
 
     pub fn record(&mut self) {
         if self.engine.is_recording() {
             return;
         }
-        // Files need a folder the user chose; the first recording asks for it.
+        // Files need a folder the user chose; the first recording asks for it, and starts once
+        // the dialog is answered (see `dialogs`).
         let needs_folder = self.project.nodes.iter().any(|n| {
             n.kind == mc_model::NodeKind::FileRecorder
                 && mc_engine::locations::needs_default_folder(&n.settings.file_recorder)
                 && (!self.project.inputs(n.id, mc_model::Media::Video).is_empty() || !self.project.inputs(n.id, mc_model::Media::Audio).is_empty())
         });
-        if needs_folder && self.require_recordings_folder().is_none() {
-            self.toast(tr("Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.", "Choose a folder for your recordings to start recording."));
+        if needs_folder && self.recordings_folder_or_ask(crate::dialogs::Then::Record).is_none() {
             return;
         }
         match self.engine.start_recording(&self.project) {
@@ -515,6 +491,7 @@ impl eframe::App for App {
             self.engine.apply(&self.project);
         }
         self.poll_finishing();
+        self.poll_dialog();
         crate::export_view::poll(self);
         self.export_keys(ctx);
         self.handle_hotkeys(ctx);
@@ -585,6 +562,7 @@ impl eframe::App for App {
         self.program_viewports(ctx, frame);
         self.discard_dialog(ctx, &p);
         self.sync_dialog(ctx, frame, &p);
+        self.dialog_waiting(ctx, &p);
         self.toasts_ui(ctx, &p);
         if self.show_compact {
             self.compact(ctx, frame);
@@ -688,11 +666,12 @@ impl App {
                     };
                     if ui.button(tr("Aufnahmeordner wählen …", "Choose Recordings Folder …")).on_hover_text(hint).clicked() {
                         ui.close_menu();
-                        self.choose_recordings_folder();
+                        self.ask_recordings_folder(crate::dialogs::Then::Nothing);
                     }
                     if ui.button(tr("Aufnahmen im Dateimanager zeigen", "Show Recordings in File Manager")).clicked() {
                         ui.close_menu();
-                        if let Some(folder) = self.require_recordings_folder() {
+                        // (not chosen yet: asked for, and shown once it is)
+                        if let Some(folder) = self.recordings_folder_or_ask(crate::dialogs::Then::Show) {
                             mc_engine::platform::open(folder);
                         }
                     }
@@ -910,32 +889,49 @@ impl App {
         Some(id)
     }
 
-    fn open_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new().add_filter("Multicorder", &["multicorder"]).pick_file() {
-            match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s).map_err(|e| e.to_string())) {
-                Ok(mut p) => {
-                    p.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                    self.replace_project(p);
-                    self.set_file_path(Some(path));
-                }
-                Err(e) => self.toast(format!("{}: {e}", tr("Öffnen fehlgeschlagen", "Could not open"))),
+    pub(crate) fn open_dialog(&mut self) {
+        use crate::dialogs::{Purpose, Request};
+        self.ask(Purpose::OpenProject, Request::file().title(tr("Projekt öffnen", "Open a Project")).filter("Multicorder", &["multicorder"]));
+    }
+
+    /// Open a project file (the answer of "Open …").
+    pub(crate) fn open_project(&mut self, path: PathBuf) {
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s).map_err(|e| e.to_string())) {
+            Ok(mut p) => {
+                p.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.replace_project(p);
+                self.set_file_path(Some(path));
             }
+            Err(e) => self.toast(format!("{}: {e}", tr("Öffnen fehlgeschlagen", "Could not open"))),
         }
     }
 
-    fn save_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Multicorder", &["multicorder"])
-            .set_file_name(format!("{}.multicorder", self.project.name))
-            .save_file()
-        {
-            self.project.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            if let Err(e) = std::fs::write(&path, self.project.to_json()) {
-                self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save")));
-            }
-            self.set_file_path(Some(path));
-            self.changed();
+    pub(crate) fn save_dialog(&mut self) {
+        use crate::dialogs::{Purpose, Request};
+        let name = if self.project.name.trim().is_empty() { tr("Unbenanntes Projekt", "Untitled Project") } else { &self.project.name };
+        self.ask(Purpose::SaveProject, Request::save(format!("{name}.multicorder")).title(tr("Projekt sichern", "Save the Project")).filter("Multicorder", &["multicorder"]));
+    }
+
+    /// Save the project into a file of this name (the answer of "Save As …"); the project takes
+    /// the file's name.
+    pub(crate) fn save_project_as(&mut self, mut path: PathBuf) {
+        // (a name typed without its ending still gets a project file)
+        if path.extension().is_none_or(|e| e != "multicorder") {
+            let mut name = path.file_name().unwrap_or_default().to_os_string();
+            name.push(".multicorder");
+            path.set_file_name(name);
         }
+        self.project.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        self.project.canvas_offset = [self.canvas.offset.x as f64, self.canvas.offset.y as f64];
+        self.project.canvas_zoom = self.canvas.zoom as f64;
+        match std::fs::write(&path, self.project.to_json()) {
+            Ok(()) => {
+                self.toast(format!("{} „{}“", tr("Gesichert:", "Saved:"), path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                self.set_file_path(Some(path));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save"))),
+        }
+        self.changed();
     }
 
     /// Strg+S: in die Projektdatei, aus der das Projekt kam (oder zuletzt gesichert wurde); ein nie

@@ -25,9 +25,14 @@
 //! bypassed), `sync` opens "Check Sync …", `sync KIND KIND` runs it on the first nodes of these
 //! kinds as picture and sound (`idle` waits for the result, which is printed), `delay MS` sets the
 //! audio delay of the selected microphone or system audio.
-//! `folder PATH` chooses the recordings folder as the dialog would (a script cannot answer the
-//! dialog itself), `folder none` forgets it. `microphone [off]` offers the sound of the first
-//! virtual camera output as a microphone, or stops offering it.
+//! `folder PATH` chooses the recordings folder as the dialog's answer would, `folder none`
+//! forgets it. A script opens no dialogs of the desktop – nobody would answer them – unless it
+//! says `dialogs on` (a test desktop whose dialogs are answered for it); `idle` then waits for
+//! the answer too. `open`, `saveas`, `import`, `showrecordings` and `choosefolder` do what the
+//! menu entries "Open …", "Save As …", "Import …", "Show Recordings in File Manager" and
+//! "Choose Recordings Folder …" do, `export` what the Export button does.
+//! `microphone [off]` offers the sound of the first virtual camera output as a microphone, or
+//! stops offering it.
 //! `click X Y`, `doubleclick X Y` and `rightclick X Y` press a pointer button at a place in the
 //! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
 //! their doing.
@@ -86,6 +91,10 @@ pub enum Step {
     Folder(Option<PathBuf>),
     /// The virtual microphone of the first virtual camera output on or off
     Microphone(bool),
+    /// The script may open dialogs of the desktop (something answers them)
+    Dialogs(bool),
+    /// A menu entry that opens a dialog
+    Menu(MenuEntry),
     Layout(LayoutPreset),
     /// Mini control on or off
     Compact(bool),
@@ -97,6 +106,15 @@ pub enum Step {
     /// Start over from a template
     Template(mc_model::templates::Template),
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuEntry {
+    Open,
+    SaveAs,
+    Import,
+    ShowRecordings,
+    ChooseFolder,
 }
 
 fn kind(name: &str) -> Option<NodeKind> {
@@ -158,6 +176,12 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             }
             ("delay", Some(ms)) => Step::Delay(ms.parse().map_err(|_| format!("delay: “{ms}” is not a number of milliseconds"))?),
             ("microphone", a) => Step::Microphone(on(a)),
+            ("dialogs", a) => Step::Dialogs(on(a)),
+            ("open", None) => Step::Menu(MenuEntry::Open),
+            ("saveas", None) => Step::Menu(MenuEntry::SaveAs),
+            ("import", None) => Step::Menu(MenuEntry::Import),
+            ("showrecordings", None) => Step::Menu(MenuEntry::ShowRecordings),
+            ("choosefolder", None) => Step::Menu(MenuEntry::ChooseFolder),
             ("folder", Some("none")) => Step::Folder(None),
             ("folder", Some(path)) => Step::Folder(Some(PathBuf::from(path))),
             ("sync", None) => Step::Sync(None),
@@ -321,7 +345,26 @@ impl App {
                 crate::export_view::begin(self);
                 match &self.editor.export.status {
                     crate::export_view::ExportStatus::Failed(why) => println!("export: {format:?} NOT started: {why}"),
-                    _ => println!("export: {format:?} started"),
+                    crate::export_view::ExportStatus::Exporting(..) => println!("export: {format:?} started"),
+                    _ => println!("export: {format:?} waits for the recordings folder"),
+                }
+            }
+            Step::Dialogs(on) => {
+                self.script_dialogs = on;
+                println!("dialogs: {}", if on { "opened and waited for" } else { "not opened" });
+            }
+            Step::Menu(entry) => {
+                println!("menu: {entry:?}");
+                match entry {
+                    MenuEntry::Open => self.open_dialog(),
+                    MenuEntry::SaveAs => self.save_dialog(),
+                    MenuEntry::Import => self.choose_files_to_import(),
+                    MenuEntry::ChooseFolder => self.ask_recordings_folder(crate::dialogs::Then::Nothing),
+                    MenuEntry::ShowRecordings => {
+                        if let Some(folder) = self.recordings_folder_or_ask(crate::dialogs::Then::Show) {
+                            mc_engine::platform::open(folder);
+                        }
+                    }
                 }
             }
             Step::Select(kind) => match self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id) {
@@ -517,6 +560,11 @@ impl App {
                     if n.is_off() {
                         println!("status: “{}” is switched off", n.name);
                     }
+                    match n.kind {
+                        NodeKind::FileRecorder => println!("status: “{}” records into {:?}", n.name, mc_engine::locations::resolve_folder(&n.settings.file_recorder)),
+                        NodeKind::LogoOverlay => println!("status: “{}” shows the logo {:?}", n.name, n.settings.logo_overlay.logo),
+                        _ => {}
+                    }
                 }
                 for n in &self.project.nodes {
                     let from = |media| self.project.inputs(n.id, media).iter().filter_map(|i| self.project.node(*i)).map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
@@ -528,6 +576,12 @@ impl App {
                 println!("status: virtual microphone {:?}, pictures held back {:.0} ms", self.engine.virtual_microphone(), self.engine.virtual_camera_delay() * 1000.0);
                 println!("status: recording {}, paused {}, time {:?}", self.engine.is_recording(), self.engine.is_paused(), self.engine.recording_time());
                 println!("status: recordings folder {:?}, the project's {:?}", mc_engine::locations::default_folder(), crate::export_view::project_folder(self));
+                println!("status: project “{}” in {:?}, export goes to {:?}, a dialog is open: {}", self.project.name, self.file_path, self.editor.export.destination, self.dialogs.is_open());
+                for clip in &self.project.edit.clips {
+                    if let mc_model::edit::ClipContent::Logo(logo) = &clip.content {
+                        println!("status: a logo clip shows {:?}", logo.logo);
+                    }
+                }
             }
             Step::Quit => {
                 self.report();
@@ -591,6 +645,15 @@ mod tests {
         assert_eq!(parse("folder /tmp/my takes; folder none").unwrap(), [Step::Folder(Some(PathBuf::from("/tmp/my takes"))), Step::Folder(None)]);
         assert!(parse("folder").is_err());
         assert_eq!(parse("microphone; microphone off").unwrap(), [Step::Microphone(true), Step::Microphone(false)]);
+        assert_eq!(parse("dialogs on; dialogs off; open; saveas; import; showrecordings; choosefolder").unwrap(), [
+            Step::Dialogs(true),
+            Step::Dialogs(false),
+            Step::Menu(MenuEntry::Open),
+            Step::Menu(MenuEntry::SaveAs),
+            Step::Menu(MenuEntry::Import),
+            Step::Menu(MenuEntry::ShowRecordings),
+            Step::Menu(MenuEntry::ChooseFolder),
+        ]);
         assert!(parse("delay late").is_err());
         assert!(parse("sync microphone camera").is_err());
         assert!(parse("wait soon").is_err());

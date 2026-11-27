@@ -855,14 +855,12 @@ impl App {
         self.editor.importing.push(rx);
     }
 
+    /// "Import …": the dialog for the files; they come onto the timeline when it is answered.
     pub fn choose_files_to_import(&mut self) {
-        if let Some(files) = rfd::FileDialog::new()
-            .set_title(tr("Videos, Töne oder Bilder für den Schnitt wählen", "Choose videos, sounds or pictures for the edit"))
-            .add_filter(tr("Medien", "Media"), &["mp4", "mov", "m4v", "mkv", "webm", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg", "png", "jpg", "jpeg", "bmp", "gif"])
-            .pick_files()
-        {
-            self.import_files(files, None);
-        }
+        let request = crate::dialogs::Request::files()
+            .title(tr("Videos, Töne oder Bilder für den Schnitt wählen", "Choose videos, sounds or pictures for the edit"))
+            .filter(tr("Medien", "Media"), &["mp4", "mov", "m4v", "mkv", "webm", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg", "png", "jpg", "jpeg", "bmp", "gif"]);
+        self.ask(crate::dialogs::Purpose::ImportMedia, request);
     }
 
     /// Ob die Dateien einer Aufnahme schon auf der Zeitleiste liegen.
