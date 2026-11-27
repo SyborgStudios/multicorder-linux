@@ -93,8 +93,8 @@ pub struct App {
     launch: crate::Launch,
     /// `--script`: the steps still to be carried out
     pub(crate) script: Option<crate::script::Script>,
-    /// `--script`: pointer events still to be handed to the interface, one batch per frame
-    pub(crate) injected: std::collections::VecDeque<Vec<egui::Event>>,
+    /// `--script`: what a hand would do, still to be handed to the interface, one batch per frame
+    pub(crate) injected: std::collections::VecDeque<crate::script::Injected>,
     /// "Check Sync …": the open dialog and its measurement
     pub(crate) sync: Option<crate::sync_check::SyncCheckUi>,
     /// `--script`: start the check of the open dialog with the next frame
@@ -571,10 +571,14 @@ impl eframe::App for App {
         self.next_frame(ctx, frame_start);
     }
 
-    /// A script's clicks reach the interface the way the pointer's do.
+    /// A script's clicks, keys and dropped files reach the interface the way a hand's do.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if let Some(events) = self.injected.pop_front() {
-            raw_input.events.extend(events);
+        if let Some(injected) = self.injected.pop_front() {
+            raw_input.events.extend(injected.events);
+            if let Some(modifiers) = injected.modifiers {
+                raw_input.modifiers = modifiers;
+            }
+            raw_input.dropped_files.extend(injected.dropped.into_iter().map(|path| egui::DroppedFile { path: Some(path), ..Default::default() }));
         }
     }
 

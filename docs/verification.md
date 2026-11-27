@@ -270,14 +270,18 @@ for 38 s then: 1143 pictures in each of the two files, 30.0 a second.)
 
 `tools/tour-test.sh` goes over the interface with the pointer to find whatever else might end
 the program – judged only by this: the app does every step, ends by itself, and no thread
-leaves last words in the crash log. 17 runs of the app, 58 checks, all pass (three times):
+leaves last words in the crash log. 20 runs of the app, 69 checks, all pass:
 every kind of node added, each with its inspector drawn; every entry of the View, Help,
 Window, Recording, File and Edit menus, the five templates with the real camera and
 microphones among them; the toolbar's buttons, Record, Pause and Stop, the three modes, the
 live panel's arrangements, zoom, mute and solo; a take thrown away and one restarted; the
 banner after a take with "Cut Now"; the edit's tools, tabs and transport; Smart Cut with a
-rough cut made; the export sheet. Pictures of the states were looked at: the clicks land on
-what they are meant for. Left out: monitoring on headphones and the start of Check Sync (both
+rough cut made; the export sheet. The keyboard as well, keys handed to the window as if
+pressed: the shortcuts of the recording view, the question "Throw this take away?" answered
+with each of its three buttons, and every key of the edit (play, step, jump, mark, trim,
+blade, zoom, select all, split, duplicate, copy, paste, cut, undo, redo, transition, link,
+delete). And a file dropped onto the edit, which lands in its media. Pictures of the states
+were looked at: the clicks land on what they are meant for. Left out: monitoring on headphones and the start of Check Sync (both
 would be heard and seen in the room), and inviting a guest (the network).
 
 ### Recordings folder
@@ -500,8 +504,9 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   sandbox handed to the app the way the dialog does it – exported through the document portal
   (`flatpak document-export`) – recorded and exported into, the files being where the folder
   really is. The click in between was not made.
-- Drag and drop of files onto the window – it needs a hand. (File dialogs used to be listed
-  here as well, and with them a crash stayed unseen; see "File dialogs".) The file dialogs of
+- Dragging a file from a file manager onto the window: what the app does with dropped files is
+  tried (the walk hands it one), the desktop's drag itself is not. (File dialogs used to be
+  listed here as "need a hand", and with them a crash stayed unseen; see "File dialogs".) The file dialogs of
   other desktops – KDE's, GNOME's own – and a dialog parented to the app's window: here it is a
   window of its own, which a tiling desktop places next to the app.
 - A guest sharing their screen; a full stream to Twitch or YouTube with a real key.

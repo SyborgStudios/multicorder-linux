@@ -35,7 +35,8 @@
 //! stops offering it.
 //! `click X Y`, `doubleclick X Y` and `rightclick X Y` press a pointer button at a place in the
 //! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
-//! their doing.
+//! their doing. `key COMBINATION` presses a key (`key ctrl+shift+s`, `key space`, `key left`),
+//! `drop FILE` drops a file onto the window as from the file manager.
 
 use crate::app::{App, Mode, Selection};
 use eframe::egui;
@@ -93,6 +94,10 @@ pub enum Step {
     Microphone(bool),
     /// The script may open dialogs of the desktop (something answers them)
     Dialogs(bool),
+    /// Press a key with its modifiers
+    Key(egui::Modifiers, egui::Key),
+    /// Drop a file onto the window
+    Drop(PathBuf),
     /// A menu entry that opens a dialog
     Menu(MenuEntry),
     Layout(LayoutPreset),
@@ -106,6 +111,43 @@ pub enum Step {
     /// Start over from a template
     Template(mc_model::templates::Template),
     Quit,
+}
+
+/// What a hand would do in one frame, handed to the interface in its place.
+#[derive(Default)]
+pub struct Injected {
+    pub events: Vec<egui::Event>,
+    /// The modifier keys held in this frame (`None`: as they really are)
+    pub modifiers: Option<egui::Modifiers>,
+    /// Files dropped onto the window
+    pub dropped: Vec<PathBuf>,
+}
+
+impl From<Vec<egui::Event>> for Injected {
+    fn from(events: Vec<egui::Event>) -> Self {
+        Injected { events, ..Default::default() }
+    }
+}
+
+/// `ctrl+shift+s`, `space`, `left`, `.`: the modifiers and the key.
+fn key_combination(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
+    let mut modifiers = egui::Modifiers::NONE;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        match part.to_lowercase().as_str() {
+            "ctrl" | "strg" => modifiers.ctrl = true,
+            "shift" | "umschalt" => modifiers.shift = true,
+            "alt" => modifiers.alt = true,
+            name => {
+                let capitalized = name[..1].to_uppercase() + &name[1..];
+                let arrow = format!("Arrow{capitalized}");
+                key = Some([part, capitalized.as_str(), arrow.as_str()].into_iter().find_map(egui::Key::from_name)?);
+            }
+        }
+    }
+    // (egui tells Ctrl from "the command key" – on Linux they are the same key)
+    modifiers.command = modifiers.ctrl;
+    key.map(|key| (modifiers, key))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +219,11 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("delay", Some(ms)) => Step::Delay(ms.parse().map_err(|_| format!("delay: “{ms}” is not a number of milliseconds"))?),
             ("microphone", a) => Step::Microphone(on(a)),
             ("dialogs", a) => Step::Dialogs(on(a)),
+            ("key", Some(combination)) => {
+                let (modifiers, key) = key_combination(combination).ok_or_else(|| format!("key: “{combination}” is no key"))?;
+                Step::Key(modifiers, key)
+            }
+            ("drop", Some(file)) => Step::Drop(PathBuf::from(file)),
             ("open", None) => Step::Menu(MenuEntry::Open),
             ("saveas", None) => Step::Menu(MenuEntry::SaveAs),
             ("import", None) => Step::Menu(MenuEntry::Import),
@@ -349,6 +396,24 @@ impl App {
                     _ => println!("export: {format:?} waits for the recordings folder"),
                 }
             }
+            Step::Key(modifiers, key) => {
+                let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+                // down with its modifiers held, up, and the modifiers let go
+                self.injected.extend([
+                    Injected { events: vec![event(true)], modifiers: Some(modifiers), ..Default::default() },
+                    Injected { events: vec![event(false)], modifiers: Some(modifiers), ..Default::default() },
+                    Injected { modifiers: Some(egui::Modifiers::NONE), ..Default::default() },
+                ]);
+                println!("key: {}{key:?}", if modifiers.any() { format!("{} + ", egui::ModifierNames::NAMES.format(&modifiers, false)) } else { String::new() });
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(300)));
+                return;
+            }
+            Step::Drop(file) => {
+                println!("drop: {}", file.display());
+                self.injected.push_back(Injected { dropped: vec![file], ..Default::default() });
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(300)));
+                return;
+            }
             Step::Dialogs(on) => {
                 self.script_dialogs = on;
                 println!("dialogs: {}", if on { "opened and waited for" } else { "not opened" });
@@ -454,7 +519,7 @@ impl App {
                 let button = if secondary { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
                 let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
                 // moved there, pressed, released: a frame each, as a hand would take longer still
-                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![], vec![press(false)]]);
+                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![], vec![press(false)]].map(Injected::from));
                 println!("{}: at {x:.0}, {y:.0}", if secondary { "rightclick" } else { "click" });
                 self.wait(Waiting::Until(Instant::now() + Duration::from_millis(450)));
                 return;
@@ -462,7 +527,7 @@ impl App {
             Step::DoubleClick([x, y]) => {
                 let pos = egui::pos2(x, y);
                 let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![press(false)], vec![press(true)], vec![press(false)]]);
+                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![press(true)], vec![press(false)], vec![press(true)], vec![press(false)]].map(Injected::from));
                 println!("doubleclick: at {x:.0}, {y:.0}");
                 self.wait(Waiting::Until(Instant::now() + Duration::from_millis(450)));
                 return;
@@ -645,6 +710,21 @@ mod tests {
         assert_eq!(parse("folder /tmp/my takes; folder none").unwrap(), [Step::Folder(Some(PathBuf::from("/tmp/my takes"))), Step::Folder(None)]);
         assert!(parse("folder").is_err());
         assert_eq!(parse("microphone; microphone off").unwrap(), [Step::Microphone(true), Step::Microphone(false)]);
+        let ctrl = |shift, alt| egui::Modifiers { ctrl: true, command: true, shift, alt, ..egui::Modifiers::NONE };
+        assert_eq!(
+            parse("key ctrl+shift+s; key Ctrl+Alt+.; key space; key left; key delete; key ]").unwrap(),
+            [
+                Step::Key(ctrl(true, false), egui::Key::S),
+                Step::Key(ctrl(false, true), egui::Key::Period),
+                Step::Key(egui::Modifiers::NONE, egui::Key::Space),
+                Step::Key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                Step::Key(egui::Modifiers::NONE, egui::Key::Delete),
+                Step::Key(egui::Modifiers::NONE, egui::Key::CloseBracket),
+            ]
+        );
+        assert!(parse("key ctrl").is_err());
+        assert!(parse("key nokey").is_err());
+        assert_eq!(parse("drop /tmp/a take.mp4").unwrap(), [Step::Drop(PathBuf::from("/tmp/a take.mp4"))]);
         assert_eq!(parse("dialogs on; dialogs off; open; saveas; import; showrecordings; choosefolder").unwrap(), [
             Step::Dialogs(true),
             Step::Dialogs(false),

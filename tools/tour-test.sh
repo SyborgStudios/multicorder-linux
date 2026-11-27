@@ -92,10 +92,19 @@ tour "a take thrown away, and one restarted" "wait 2; record; wait 1.5; discard;
 tour "the banner after a take" "wait 2; record; wait 2; stop; idle; wait 0.5; click 547 107; wait 0.5; click 675 107; idle; wait 0.7; shot $SANDBOX/tour-cut-now.png; quit" --demo
 check "“Cut Now” puts the take on the timeline" "$last" "^edit: [1-9].* 1 media file"
 
+echo "== The keyboard, and the question before a take is thrown away"
+# (the question's three buttons: Discard at 528 348, Stop and Save Instead at 528 376, Keep Recording at 528 404)
+tour "keys while recording" "wait 2; key ctrl+shift+m; wait 0.5; key ctrl+shift+m; key ctrl+alt+p; wait 0.5; key ctrl+alt+p; rearrange; wait 0.7; key ctrl+z; record; wait 1.5; key ctrl+alt+.; wait 0.5; shot $SANDBOX/tour-question.png; click 528 404; wait 1; status; key ctrl+alt+r; wait 0.5; click 528 376; idle; wait 0.5; status; record; wait 1.5; key ctrl+alt+.; wait 0.5; click 528 348; idle; wait 0.5; status; key ctrl+e; wait 0.5; key ctrl+shift+e; wait 0.5; quit" --demo
+check "“Keep Recording” keeps recording, “Stop and Save Instead” stops, “Discard Take” ends it too" "$(echo "$last" | grep 'status: recording [tf]' | tr '\n' ' ')" "recording true.*recording false.*recording false"
+
 echo "== The edit"
 edit_start="wait 2; record; wait 2.5; stop; idle; cut; idle; wait 0.7"
 tour "Edit menu" "$edit_start; $edit; click 90 236; $edit; click 68 196; $edit; click 56 140; $edit; click 57 168; $edit; click 55 112; $edit; click 58 44; $edit; click 58 44; $edit; click 58 72; $edit; click 83 264; $edit; click 58 292; $edit; click 58 292; wait 0.5; shot $SANDBOX/tour-edit.png; quit" --demo
 tour "the edit's tools" "$edit_start; click 73 95; click 107 95; wait 0.4; click 142 95; wait 0.4; click 176 95; wait 0.4; click 73 95; click 478 459; wait 1.5; click 478 459; click 395 459; click 561 459; click 433 459; click 523 459; click 300 508; click 270 508; click 337 508; click 337 508; click 375 508; click 403 508; click 403 508; click 431 508; click 459 508; click 526 508; click 553 508; click 709 508; click 737 508; click 455 600; click 487 508; wait 0.5; click 58 44; shot $SANDBOX/tour-tools.png; quit" --demo
+tour "keys in the edit" "$edit_start; key space; wait 1; key space; key left; key shift+left; key right; key shift+right; key up; key down; key home; key end; key home; key i; key o; key x; key b; key a; key n; key n; key shift+z; key plus; key minus; key [; key ]; key ctrl+a; key ctrl+b; key ctrl+d; key ctrl+c; key ctrl+v; key ctrl+x; key ctrl+z; key ctrl+shift+z; key ctrl+y; key ctrl+t; key ctrl+l; key ctrl+l; key delete; key ctrl+z; key shift+delete; key escape; key ctrl+e; wait 0.7; shot $SANDBOX/tour-keys.png; quit" --demo
+other=$(ls "$SANDBOX/takes/Example"/*.mp4 2> /dev/null | head -1)
+tour "a file dropped onto the edit" "$edit_start; drop ${other:-$SANDBOX/none.mp4}; idle; wait 0.7; quit" --demo
+check "the dropped file is in the edit's media, next to the take" "$last" "^edit: .* 2 media file"
 tour "Smart Cut" "$edit_start; click 373 50; wait 1; shot $SANDBOX/tour-smart-cut.png; click 688 472; wait 1; shot $SANDBOX/tour-rough-cut.png; quit" --demo
 tour "the export sheet" "$edit_start; click 260 50; wait 1; shot $SANDBOX/tour-export-sheet.png; quit" --demo
 

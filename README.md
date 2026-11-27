@@ -162,7 +162,8 @@ or a sound; it has to come out at 0 ms.
 ### More
 
 ```sh
-cargo test                                      # model, engine and app tests
+cargo test --lib --bins --tests                 # model, engine and app tests (plain "cargo test"
+                                                # also builds every trial program again: 10 GB)
 cargo build --release --no-default-features    # without captions (needs no CMake)
 ./tools/install.sh --uninstall                  # remove again (same PREFIX as when installing)
 ```

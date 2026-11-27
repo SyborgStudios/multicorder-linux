@@ -7,7 +7,7 @@ Fixes and improvements are welcome – above all for desktops, graphics cards an
 
 ```sh
 cargo build --release
-cargo test
+cargo test --lib --bins --tests
 cargo clippy --workspace
 ```
 
