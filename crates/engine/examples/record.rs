@@ -8,6 +8,10 @@ use std::time::Duration;
 
 fn main() -> anyhow::Result<()> {
     let secs: f64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(6.0);
+    // Without a folder given, into the trial folder: nobody is asked here
+    if std::env::args().nth(2).is_none() {
+        println!("Ordner für Probeläufe: {}", mc_engine::locations::use_test_folder().display());
+    }
     let mut engine = Engine::new()?;
     let mut p = Project::new("Selbsttest");
     let pattern = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);

@@ -5,6 +5,7 @@
 pub mod fonts;
 pub mod portal;
 pub mod secrets;
+pub mod settings;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,11 @@ pub fn data_dir() -> PathBuf {
     env_dir("XDG_DATA_HOME").unwrap_or_else(|| home().join(".local/share")).join("multicorder")
 }
 
+/// What the user set for this machine (the recordings folder): `$XDG_CONFIG_HOME/multicorder`.
+pub fn config_dir() -> PathBuf {
+    env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("multicorder")
+}
+
 /// Machine-specific state that is not worth backing up (restore tokens, GStreamer registry).
 pub fn state_dir() -> PathBuf {
     env_dir("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state")).join("multicorder")
@@ -75,9 +81,10 @@ fn parse_user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Where recordings go unless a file output names its own folder: `Videos/Multicorder`.
-pub fn recordings_dir() -> PathBuf {
-    user_dir("XDG_VIDEOS_DIR").unwrap_or_else(|| home().join("Videos")).join("Multicorder")
+/// The user's videos folder – where the dialog for the recordings folder begins. (Recordings
+/// themselves go where the user chose, see `locations`.)
+pub fn videos_dir() -> PathBuf {
+    user_dir("XDG_VIDEOS_DIR").unwrap_or_else(|| home().join("Videos"))
 }
 
 // ---------- opening things ----------

@@ -25,6 +25,9 @@
 //! bypassed), `sync` opens "Check Sync …", `sync KIND KIND` runs it on the first nodes of these
 //! kinds as picture and sound (`idle` waits for the result, which is printed), `delay MS` sets the
 //! audio delay of the selected microphone or system audio.
+//! `folder PATH` chooses the recordings folder as the dialog would (a script cannot answer the
+//! dialog itself), `folder none` forgets it. `microphone [off]` offers the sound of the first
+//! virtual camera output as a microphone, or stops offering it.
 //! `click X Y`, `doubleclick X Y` and `rightclick X Y` press a pointer button at a place in the
 //! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
 //! their doing.
@@ -79,6 +82,10 @@ pub enum Step {
     Sync(Option<(NodeKind, NodeKind)>),
     /// The audio delay of the selected microphone or system audio, in milliseconds
     Delay(f64),
+    /// Choose this folder for recordings, as the dialog would; `None`: forget the chosen one
+    Folder(Option<PathBuf>),
+    /// The virtual microphone of the first virtual camera output on or off
+    Microphone(bool),
     Layout(LayoutPreset),
     /// Mini control on or off
     Compact(bool),
@@ -150,6 +157,9 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
                 Step::Power(node, on(words.next()))
             }
             ("delay", Some(ms)) => Step::Delay(ms.parse().map_err(|_| format!("delay: “{ms}” is not a number of milliseconds"))?),
+            ("microphone", a) => Step::Microphone(on(a)),
+            ("folder", Some("none")) => Step::Folder(None),
+            ("folder", Some(path)) => Step::Folder(Some(PathBuf::from(path))),
             ("sync", None) => Step::Sync(None),
             ("sync", Some(pair)) => {
                 let kinds: Vec<Option<NodeKind>> = pair.split_whitespace().map(kind).collect();
@@ -207,8 +217,10 @@ impl App {
         if self.script.is_none() {
             return;
         }
-        // The script moves on with time, not with input: keep the frames coming
-        ctx.request_repaint_after(Duration::from_millis(30));
+        // The script moves on with time, not with input: keep the frames coming – also where the
+        // window does not ask for its next frame itself (no faster than it does: a script must not
+        // make the interface draw more often than it would without one)
+        ctx.request_repaint_after(Duration::from_millis(60));
         loop {
             let busy = self.busy();
             match self.script.as_mut().and_then(|s| s.waiting.as_mut()) {
@@ -307,7 +319,10 @@ impl App {
             Step::Export(format) => {
                 self.editor.export.format = format;
                 crate::export_view::begin(self);
-                println!("export: {format:?} started");
+                match &self.editor.export.status {
+                    crate::export_view::ExportStatus::Failed(why) => println!("export: {format:?} NOT started: {why}"),
+                    _ => println!("export: {format:?} started"),
+                }
             }
             Step::Select(kind) => match self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id) {
                 Some(id) => {
@@ -433,6 +448,28 @@ impl App {
                 self.changed();
                 println!("delay: {ms} ms");
             }
+            Step::Microphone(on) => match self.project.nodes.iter_mut().find(|n| n.kind == NodeKind::VirtualCamera) {
+                Some(node) => {
+                    node.settings.virtual_camera.microphone_off = !on;
+                    println!("microphone: {}", if on { "offered" } else { "not offered" });
+                    self.changed();
+                }
+                None => println!("microphone: NO virtual camera in the project"),
+            },
+            Step::Folder(folder) => {
+                match folder {
+                    Some(folder) => {
+                        let _ = std::fs::create_dir_all(&folder);
+                        let taken = mc_engine::locations::set_default_folder(&folder);
+                        println!("folder: {}{}", folder.display(), if taken { "" } else { " NOT taken" });
+                    }
+                    None => {
+                        mc_engine::locations::forget_default_folder();
+                        println!("folder: forgotten");
+                    }
+                }
+                self.editor.export.rescan();
+            }
             Step::Sync(subjects) => {
                 let first = |kind: NodeKind| self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id);
                 match subjects {
@@ -488,7 +525,9 @@ impl App {
                 println!("status: {:.1} s since the last input", crate::idle::seconds_since_input());
                 println!("status: kept awake through {}", crate::desktop::awake_through());
                 println!("status: virtual camera {:?}, engine {:?}", self.vcam.state(), self.engine.virtual_camera_status());
+                println!("status: virtual microphone {:?}, pictures held back {:.0} ms", self.engine.virtual_microphone(), self.engine.virtual_camera_delay() * 1000.0);
                 println!("status: recording {}, paused {}, time {:?}", self.engine.is_recording(), self.engine.is_paused(), self.engine.recording_time());
+                println!("status: recordings folder {:?}, the project's {:?}", mc_engine::locations::default_folder(), crate::export_view::project_folder(self));
             }
             Step::Quit => {
                 self.report();
@@ -549,6 +588,9 @@ mod tests {
         );
         assert!(parse("power guest off").is_err());
         assert_eq!(parse("delay -120").unwrap(), [Step::Delay(-120.0)]);
+        assert_eq!(parse("folder /tmp/my takes; folder none").unwrap(), [Step::Folder(Some(PathBuf::from("/tmp/my takes"))), Step::Folder(None)]);
+        assert!(parse("folder").is_err());
+        assert_eq!(parse("microphone; microphone off").unwrap(), [Step::Microphone(true), Step::Microphone(false)]);
         assert!(parse("delay late").is_err());
         assert!(parse("sync microphone camera").is_err());
         assert!(parse("wait soon").is_err());

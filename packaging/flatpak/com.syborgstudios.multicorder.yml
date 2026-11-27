@@ -27,11 +27,13 @@ finish-args:
   - --device=all
   # sound in and out
   - --socket=pulseaudio
-  # cameras, and the virtual camera, as PipeWire nodes (screens come through the portal)
+  # cameras, and the virtual camera and microphone, as PipeWire nodes (screens come through
+  # the portal)
   - --filesystem=xdg-run/pipewire-0
   # livestream, guests, fetching the model for the captions
   - --share=network
-  # where recordings go
+  # where the dialog for the recordings folder begins. A folder chosen elsewhere reaches the
+  # sandbox through the document portal (under /run/user/…/doc).
   - --filesystem=xdg-videos
   # stream keys in the keyring
   - --talk-name=org.freedesktop.secrets

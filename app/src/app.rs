@@ -77,6 +77,10 @@ pub struct App {
     aspects_at: Instant,
     /// Gezeichnete Bilder seit dem Start (das Fenster wird erst maximiert, wenn es sichtbar ist)
     frames_drawn: u32,
+    /// The window title as it was last set
+    shown_title: String,
+    /// `MULTICORDER_TIMING=1`: frames drawn since the last report, and when that was
+    timing: Option<(u32, Instant)>,
     /// Offene Rückfrage vor dem Verwerfen eines Takes (true: danach neu aufnehmen)
     discard_question: Option<bool>,
     /// Der Take, der gerade abgeschlossen wird, ist verworfen (true: danach neu aufnehmen)
@@ -205,6 +209,8 @@ impl App {
             vcam: crate::vcam::VirtualCameraManager::new(),
             aspects_at: Instant::now(),
             frames_drawn: 0,
+            shown_title: String::new(),
+            timing: mc_engine::timing::enabled().then(|| (0, Instant::now())),
             discard_question: None,
             discarding: None,
             director: Default::default(),
@@ -290,10 +296,51 @@ impl App {
         }
     }
 
+    // ---------- Recordings folder ----------
+
+    /// Ask for the recordings folder in the desktop's dialog and remember it. `None`: cancelled.
+    /// (A script answers no dialogs: it names the folder with `folder PATH` or in
+    /// `MULTICORDER_RECORDINGS`.)
+    pub fn choose_recordings_folder(&mut self) -> Option<PathBuf> {
+        if self.script.is_some() {
+            println!("folder: NOT chosen – a script cannot answer the dialog (use “folder PATH” or MULTICORDER_RECORDINGS)");
+            return None;
+        }
+        let dir = rfd::FileDialog::new()
+            .set_title(tr(
+                "Ordner für deine Aufnahmen wählen – jedes Projekt bekommt darin einen eigenen Ordner",
+                "Choose the folder for your recordings – each project gets a folder of its own inside",
+            ))
+            .set_directory(mc_engine::locations::suggested_start())
+            .pick_folder()?;
+        if !mc_engine::locations::set_default_folder(&dir) {
+            self.toast(tr("Dieser Ordner lässt sich nicht verwenden.", "This folder can't be used."));
+            return None;
+        }
+        // the list of the project's files is somewhere else now
+        self.editor.export.rescan();
+        Some(dir)
+    }
+
+    /// The recordings folder; asks for it the first time.
+    pub fn require_recordings_folder(&mut self) -> Option<PathBuf> {
+        mc_engine::locations::default_folder().or_else(|| self.choose_recordings_folder())
+    }
+
     // ---------- Transport ----------
 
     pub fn record(&mut self) {
         if self.engine.is_recording() {
+            return;
+        }
+        // Files need a folder the user chose; the first recording asks for it.
+        let needs_folder = self.project.nodes.iter().any(|n| {
+            n.kind == mc_model::NodeKind::FileRecorder
+                && mc_engine::locations::needs_default_folder(&n.settings.file_recorder)
+                && (!self.project.inputs(n.id, mc_model::Media::Video).is_empty() || !self.project.inputs(n.id, mc_model::Media::Audio).is_empty())
+        });
+        if needs_folder && self.require_recordings_folder().is_none() {
+            self.toast(tr("Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.", "Choose a folder for your recordings to start recording."));
             return;
         }
         match self.engine.start_recording(&self.project) {
@@ -431,6 +478,17 @@ fn format_time(t: f64) -> String {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let frame_start = Instant::now();
+        // Measuring (`MULTICORDER_TIMING=1`): how often does the interface draw, and what asks for it?
+        if let Some((frames, since)) = self.timing.as_mut() {
+            *frames += 1;
+            let elapsed = since.elapsed().as_secs_f64();
+            if elapsed >= 5.0 {
+                let causes = ctx.repaint_causes().iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" | ");
+                eprintln!("timing interface: {:.1} frames/s, asked for by: {causes}", *frames as f64 / elapsed);
+                (*frames, *since) = (0, Instant::now());
+            }
+        }
         theme::apply_style(ctx);
         let p = Palette::get(ctx);
         if let Some(rs) = frame.wgpu_render_state() {
@@ -532,8 +590,7 @@ impl eframe::App for App {
             self.compact(ctx, frame);
         }
         self.shortcuts_window(ctx);
-        // Laufende Vorschauen und Pegel: ~30 fps neu zeichnen
-        ctx.request_repaint_after(Duration::from_millis(33));
+        self.next_frame(ctx, frame_start);
     }
 
     /// A script's clicks reach the interface the way the pointer's do.
@@ -558,9 +615,26 @@ impl eframe::App for App {
 }
 
 impl App {
-    fn title(&self, ctx: &egui::Context) {
+    /// Running previews and levels: draw 30 times a second, no more. The interface shares the
+    /// graphics card with the outputs; drawn at the screen's 60 Hz it takes time from them that
+    /// three recordings at once do not have (flashes came late or went missing in all the files).
+    /// egui takes the time it expects a frame to last off the wait it is asked for – asked for
+    /// 33 ms on a 60 Hz screen it draws again after 16. So: what is left of this thirtieth of a
+    /// second, plus that frame time.
+    fn next_frame(&self, ctx: &egui::Context, frame_start: Instant) {
+        let rest = (1.0 / 30.0 - frame_start.elapsed().as_secs_f32()).max(0.001);
+        ctx.request_repaint_after(Duration::from_secs_f32(rest + ctx.input(|i| i.predicted_dt)));
+    }
+
+    fn title(&mut self, ctx: &egui::Context) {
         let name = if self.project.name.trim().is_empty() { tr("Unbenanntes Projekt", "Untitled Project") } else { &self.project.name };
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("{name} – Multicorder")));
+        // Only when it changes: every command to the window makes egui draw again at once – sent
+        // with each frame, the interface ran at the screen's refresh rate instead of 30 a second.
+        let title = format!("{name} – Multicorder");
+        if title != self.shown_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.shown_title = title;
+        }
     }
 
     fn menu(&mut self, ctx: &egui::Context) {
@@ -599,11 +673,28 @@ impl App {
                         ui.close_menu();
                         self.open_export();
                     }
+                    ui.separator();
+                    // Mac: Settings › General › Recordings
+                    let hint = match mc_engine::locations::default_folder() {
+                        Some(folder) => format!(
+                            "{}\n{}",
+                            mc_engine::locations::display_path(&folder),
+                            tr(
+                                "Jedes Projekt bekommt darin einen eigenen Ordner. Ausgaben können in einen anderen aufnehmen – wähle ihn in ihrem Inspektor.",
+                                "Each project gets a folder of its own inside. Outputs can record into another folder – choose it in their inspector."
+                            )
+                        ),
+                        None => tr("Noch nicht gewählt – die erste Aufnahme fragt danach.", "Not chosen yet – the first recording asks for it.").to_string(),
+                    };
+                    if ui.button(tr("Aufnahmeordner wählen …", "Choose Recordings Folder …")).on_hover_text(hint).clicked() {
+                        ui.close_menu();
+                        self.choose_recordings_folder();
+                    }
                     if ui.button(tr("Aufnahmen im Dateimanager zeigen", "Show Recordings in File Manager")).clicked() {
                         ui.close_menu();
-                        let folder = mc_engine::engine::base_folder(&Default::default());
-                        let _ = std::fs::create_dir_all(&folder);
-                        mc_engine::platform::open(folder);
+                        if let Some(folder) = self.require_recordings_folder() {
+                            mc_engine::platform::open(folder);
+                        }
                     }
                 });
                 ui.menu_button(tr("Bearbeiten", "Edit"), |ui| {

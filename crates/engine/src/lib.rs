@@ -5,6 +5,7 @@
 
 pub mod audio_timeline;
 pub mod clock;
+pub mod timing;
 pub mod gpu;
 pub mod meters;
 pub mod platform;
@@ -13,6 +14,7 @@ pub mod video_hub;
 pub mod devices;
 pub mod encode;
 pub mod engine;
+pub mod locations;
 pub mod sources;
 pub mod animation;
 pub mod compositor;
@@ -38,3 +40,4 @@ pub mod sync_check;
 pub mod sync_analysis;
 pub mod live_sync;
 pub mod vcam;
+pub mod vmic;

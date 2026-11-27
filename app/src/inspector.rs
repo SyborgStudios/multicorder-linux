@@ -292,20 +292,28 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
             });
             section(ui, tr("Datei", "File"), p, |ui| {
                 changed |= labeled(ui, tr("Dateiformat", "File Format"), |ui| combo(ui, "cont", &mut f.container, &[(Container::Mp4, "MP4"), (Container::Mov, "MOV")]));
-                let folder = mc_engine::engine::base_folder(f);
-                ui.label(egui::RichText::new(folder.display().to_string()).font(theme::regular(10.5)).color(p.secondary));
+                // Its own folder, else the recordings folder the user chose (none is pre-set)
+                let folder = match &f.folder {
+                    Some(own) => Some(std::path::PathBuf::from(own)),
+                    None => mc_engine::locations::default_folder(),
+                };
+                let shown = folder.as_ref().map(|d| mc_engine::locations::display_path(d)).unwrap_or_else(|| tr("Noch nicht gewählt", "Not chosen yet").to_string());
+                ui.label(egui::RichText::new(shown).font(theme::regular(10.5)).color(p.secondary));
                 ui.horizontal(|ui| {
-                    if ui.button(tr("Wählen …", "Choose …")).clicked() {
-                        if let Some(dir) = rfd::FileDialog::new().set_directory(&folder).pick_folder() {
+                    if ui.button(tr("Wählen …", "Choose …")).on_hover_text(tr("Ein eigener Ordner für diese Ausgabe", "A folder of its own for this output")).clicked() {
+                        if let Some(dir) = rfd::FileDialog::new().set_directory(folder.clone().unwrap_or_else(mc_engine::locations::suggested_start)).pick_folder() {
                             f.folder = Some(dir.to_string_lossy().to_string());
                             changed = true;
                         }
                     }
                     if ui.button(ph::FOLDER_OPEN).on_hover_text(tr("Im Dateimanager zeigen", "Show in File Manager")).clicked() {
-                        let _ = std::fs::create_dir_all(&folder);
-                        mc_engine::platform::open(&folder);
+                        // Nothing chosen yet (no folder of its own, no recordings folder): ask for it.
+                        if let Some(folder) = folder.clone().or_else(|| app.choose_recordings_folder()) {
+                            let _ = std::fs::create_dir_all(&folder);
+                            mc_engine::platform::open(&folder);
+                        }
                     }
-                    if f.folder.is_some() && ui.button(ph::ARROW_COUNTER_CLOCKWISE).on_hover_text(tr("Standardordner", "Default folder")).clicked() {
+                    if f.folder.is_some() && ui.button(ph::ARROW_COUNTER_CLOCKWISE).on_hover_text(tr("Aufnahmeordner verwenden", "Use the recordings folder")).clicked() {
                         f.folder = None;
                         changed = true;
                     }
@@ -488,6 +496,32 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                         ui.label(egui::RichText::new(format!("{}  {}", ph::WARNING, tr("Auf diesem System gibt es weder PipeWire noch v4l2loopback.", "This system has neither PipeWire nor v4l2loopback."))).font(theme::regular(11.0)).color(p.orange));
                     }
                 }
+            });
+            // Mac: a driver installed separately. Here PipeWire lets the app offer the microphone
+            // itself, so it comes with the camera unless switched off.
+            section(ui, tr("Mikrofon", "Microphone"), p, |ui| {
+                use mc_engine::vmic::Use;
+                let microphone = mc_engine::vmic::DEVICE_NAME;
+                let mut offered = !s.virtual_camera.microphone_off;
+                if labeled(ui, tr("Ton als Mikrofon anbieten", "Offer Sound as Microphone"), |ui| ui.checkbox(&mut offered, "").changed()) {
+                    s.virtual_camera.microphone_off = !offered;
+                    changed = true;
+                }
+                if offered {
+                    let line = |ui: &mut egui::Ui, icon: &str, text: &str, color: Color32| {
+                        ui.label(egui::RichText::new(format!("{icon}  {}", text.replace("{}", microphone))).font(theme::regular(11.0)).color(color));
+                    };
+                    match app.engine.virtual_microphone() {
+                        _ if !mc_engine::vmic::available() => line(ui, ph::WARNING, tr("Ein Mikrofon lässt sich nur mit PipeWire anbieten (GStreamer-Plugin pipewire).", "A microphone can only be offered with PipeWire (GStreamer plugin pipewire)."), p.orange),
+                        Some(Ok(Use::Listening)) => line(ui, ph::MICROPHONE, tr("Ein Programm hört „{}“ zu – das Bild der Kamera wartet auf seinen Ton.", "A program is listening to “{}” – the camera's picture waits for its sound."), p.green),
+                        Some(Ok(Use::Missing)) | Some(Err(_)) => line(ui, ph::WARNING, tr("„{}“ lässt sich gerade nicht anbieten.", "“{}” can't be offered right now."), p.orange),
+                        _ => line(ui, ph::CHECK_CIRCLE, tr("Bereit – wähle „{}“ als Mikrofon in deiner Meeting-App, um den Ton dieser Ausgabe zu senden.", "Ready – choose “{}” as microphone in your meeting app to send this output's sound."), p.green),
+                    }
+                }
+                ui.label(egui::RichText::new(tr(
+                    "Halte den Ton des Meetings selbst aus dieser Ausgabe heraus, sonst hören sich die anderen selbst. Für Musik: Rauschunterdrückung in der Meeting-App ausschalten.",
+                    "Keep the meeting's own sound out of this output, or the others hear themselves. For music, switch off noise cancellation in the meeting app.",
+                )).font(theme::regular(10.5)).color(p.secondary));
             });
             section(ui, tr("Wiedergabe", "Playback"), p, |ui| {
                 changed |= labeled(ui, tr("Nur während der Aufnahme", "Only While Recording"), |ui| ui.checkbox(&mut s.virtual_camera.only_while_recording, "").changed());

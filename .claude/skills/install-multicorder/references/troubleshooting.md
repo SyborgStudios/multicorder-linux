@@ -80,6 +80,18 @@ has to be loaded: *Set Up for All Programs* in the camera node's inspector, or
 After a kernel update the module must be rebuilt (DKMS does it if the kernel headers are
 installed).
 
+**"Multicorder Microphone" is missing in the meeting app, or silent.** It exists only while a
+project with a virtual camera output is open and *Offer Sound as Microphone* is on in that
+node's inspector; `pactl list short sources` then lists `multicorder-microphone`. It needs
+PipeWire and GStreamer's PipeWire plugin (the check script names both). It carries the sound
+plugged into the virtual camera node - with nothing plugged in, it is silent; with *Only While
+Recording* on, it is silent until Record is pressed. Some meeting apps only read the list of
+microphones when they start.
+
+**Record does nothing but ask for a folder, or a script says "NOT recording".** Recordings go
+into a folder the user chooses; there is no pre-set one. In the app: *File › Choose Recordings
+Folder …*. For scripts and trial runs: `MULTICORDER_RECORDINGS=/some/folder`.
+
 **No sound from a microphone, or the wrong device.** `MULTICORDER_AUDIO=pipewire` or `=pulse`
 switches how sound is captured; `pactl list short sources` shows what the system offers.
 

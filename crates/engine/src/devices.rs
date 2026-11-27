@@ -12,6 +12,9 @@ use std::sync::OnceLock;
 
 /// Name of our own virtual camera: never offered as a source (it would feed back).
 pub const VIRTUAL_CAMERA_NAME: &str = "Multicorder Camera";
+/// Name and node name of our own virtual microphone: not offered as a source either.
+pub const VIRTUAL_MICROPHONE_NAME: &str = "Multicorder Microphone";
+pub const VIRTUAL_MICROPHONE_NODE: &str = "multicorder-microphone";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Devices {
@@ -54,6 +57,12 @@ fn is_camera(role: Option<&str>, has_device: bool) -> bool {
     has_device || role.is_some_and(|r| r.eq_ignore_ascii_case("camera"))
 }
 
+/// Our own virtual microphone, by its name or by the name of its node (a second one of the same
+/// name gets a number appended by the sound server).
+fn is_own_microphone(name: &str, node: Option<&str>) -> bool {
+    name.starts_with(VIRTUAL_MICROPHONE_NAME) || node.is_some_and(|n| n.starts_with(VIRTUAL_MICROPHONE_NODE))
+}
+
 struct Entry {
     device: gst::Device,
     class: DeviceClass,
@@ -86,7 +95,7 @@ fn entries() -> Vec<Entry> {
             continue;
         }
         let name = clean_name(&device.display_name());
-        if name.starts_with(VIRTUAL_CAMERA_NAME) {
+        if name.starts_with(VIRTUAL_CAMERA_NAME) || is_own_microphone(&name, get("node.name").as_deref()) {
             continue;
         }
         if class == DeviceClass::Camera && !is_camera(get("media.role").as_deref(), get("device.api").or_else(|| get("api.v4l2.path")).or_else(|| get("device.path")).is_some()) {
@@ -338,6 +347,16 @@ pub fn pick_camera_mode(modes: &[CameraMode], want: Option<(u32, u32)>, want_fps
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_microphone_is_not_a_source() {
+        assert!(is_own_microphone("Multicorder Microphone", Some("multicorder-microphone")));
+        // as the PulseAudio protocol lists it, and a second instance's
+        assert!(is_own_microphone("Multicorder Microphone", None));
+        assert!(is_own_microphone("unknown", Some("multicorder-microphone-2")));
+        assert!(!is_own_microphone("RØDE NT1 5th Gen Mono", Some("alsa_input.usb-R__DE")));
+        assert!(!is_own_microphone("Webcam C270 Mono", None));
+    }
 
     #[test]
     fn a_shared_screen_is_not_a_camera() {

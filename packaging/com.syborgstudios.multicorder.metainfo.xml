@@ -13,7 +13,8 @@
     <p>
       Multicorder routes every input – cameras, microphones, screens, windows, system audio and
       guests who join by link in their browser – into outputs: files, a live stream and a virtual
-      camera for video calls. One record, pause and stop button drives all outputs in sync.
+      camera with a matching microphone for video calls. One record, pause and stop button drives
+      all outputs in sync.
     </p>
     <p>
       Sources and outputs are nodes on a canvas, connected by cables. Each output arranges its

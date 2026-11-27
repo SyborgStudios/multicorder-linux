@@ -39,6 +39,9 @@ ndarray = "0.17"
 tract-onnx = "0.23"
 whisper-rs = { version = "0.14", optional = true }
 ureq = { version = "2", features = ["json"] }
+# The PulseAudio protocol in Rust (no C library): asks the sound server whether a program is
+# listening to the virtual microphone
+pulseaudio = "0.3"
 
 [dev-dependencies]
 log = "0.4"

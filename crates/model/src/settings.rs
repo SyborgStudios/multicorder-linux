@@ -506,7 +506,7 @@ pub struct FileRecorderSettings {
     pub audio_codec: AudioCodec,
     #[serde(deserialize_with = "tolerant")]
     pub audio_tracks: AudioTracks,
-    /// None = Standardordner (Videos\Multicorder)
+    /// None = the recordings folder the user chose
     #[serde(deserialize_with = "tolerant")]
     pub folder: Option<String>,
 }
@@ -622,6 +622,10 @@ impl CompositingSettings {
 pub struct VirtualCameraSettings {
     #[serde(deserialize_with = "tolerant")]
     pub only_while_recording: bool,
+    /// The sound of this output is not offered as a microphone ("Multicorder Microphone") next
+    /// to the camera. Offered unless switched off – it costs nothing while nobody listens.
+    #[serde(deserialize_with = "tolerant")]
+    pub microphone_off: bool,
 }
 
 tolerant_enum!(StreamService { Twitch, Youtube, Custom });

@@ -168,9 +168,11 @@ there is, for the user to decide about - name it, with sizes, rather than deleti
 
 - the checkout with its `target/` folder (about 2 GB; `cargo clean` empties it and keeps the
   source) and the selftest's files in `/tmp`;
-- the user's own files: projects and settings in `~/.local/share/multicorder` and
-  `~/.local/state/multicorder`, recordings in `~/Videos/Multicorder`. Delete those only if the
-  user asks for it by name, and never the recordings on a guess;
+- the user's own files: projects and settings in `~/.local/share/multicorder`,
+  `~/.local/state/multicorder` and `~/.config/multicorder`; recordings in the folder the user
+  chose in the app (`recordingsFolder` in `~/.config/multicorder/settings.json` names it; up to
+  version 0.2.0 it was `~/Videos/Multicorder`). Delete those only if the user asks for it by
+  name, and never the recordings on a guess;
 - the packages from step 3. They stay; most are shared with other programs.
 
 ## Systems that need a different approach

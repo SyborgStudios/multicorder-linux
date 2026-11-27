@@ -751,7 +751,9 @@ fn footer(app: &App, n: &mc_model::Node) -> String {
         }
         NodeKind::VirtualCamera => {
             if app.vcam.available() {
-                format!("{}  {} „{}“", ph::BROADCAST, tr("Live als", "Live as"), mc_engine::vcam::DEVICE_NAME)
+                // with a microphone while a program is listening to the virtual microphone
+                let listening = if app.engine.virtual_microphone_live() { format!("  {}", ph::MICROPHONE) } else { String::new() };
+                format!("{}  {} „{}“{listening}", ph::BROADCAST, tr("Live als", "Live as"), mc_engine::vcam::DEVICE_NAME)
             } else {
                 format!("{}  {}", ph::PAUSE_CIRCLE, tr("Keine virtuelle Kamera möglich", "No virtual camera possible"))
             }

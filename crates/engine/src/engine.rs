@@ -31,6 +31,13 @@ pub struct Engine {
     monitor: Option<(Uuid, crate::monitor::Monitor)>,
     /// Virtuelle Kamera: Node, „nur während der Aufnahme“, Sink
     vcam: Option<(Uuid, bool, Arc<crate::vcam::VirtualCameraSink>)>,
+    /// Virtual microphone, as the project wants it: the latency of the camera output's mix
+    /// (`None`: no camera output, or its microphone is switched off)
+    vmic_wanted: Option<f64>,
+    /// … and as it is being offered
+    vmic: Option<crate::vmic::VirtualMicrophone>,
+    /// It could not be offered: what went wrong, and when – tried again after a pause
+    vmic_failed: Option<(String, std::time::Instant)>,
 }
 
 struct Recording {
@@ -39,14 +46,6 @@ struct Recording {
     streams: Vec<(Uuid, Arc<crate::stream_sink::StreamSink>)>,
     max_latency: f64,
     errors: Vec<String>,
-}
-
-/// Basisordner einer Dateiausgabe: gewählter Ordner oder `Videos/Multicorder`.
-pub fn base_folder(s: &mc_model::settings::FileRecorderSettings) -> std::path::PathBuf {
-    match &s.folder {
-        Some(f) => std::path::PathBuf::from(f),
-        None => crate::platform::recordings_dir(),
-    }
 }
 
 /// Nodes mit eigener Ausgabe-Laufzeit (Programmbild und Mischpult): Ausgaben und Compositing.
@@ -87,6 +86,9 @@ impl Engine {
             recording: None,
             monitor: None,
             vcam: None,
+            vmic_wanted: None,
+            vmic: None,
+            vmic_failed: None,
         })
     }
 
@@ -224,6 +226,8 @@ impl Engine {
         match project.nodes.iter().find(|n| n.kind == NodeKind::VirtualCamera) {
             Some(n) => {
                 if self.vcam.as_ref().map(|v| v.0) != Some(n.id) {
+                    // (the microphone plays the mix of the camera output it was made for)
+                    self.vmic = None;
                     if let Some((old, _, sink)) = self.vcam.take() {
                         if let Some(rt) = self.outputs.get(&old) {
                             let p = Arc::as_ptr(&sink) as *const u8;
@@ -239,8 +243,14 @@ impl Engine {
                 if let Some(v) = self.vcam.as_mut() {
                     v.1 = n.settings.virtual_camera.only_while_recording;
                 }
+                let latency = crate::output::mixer_latency(project.chain_depth(n.id)) + effect_delay(project, n.id);
+                self.vmic_wanted = (!n.settings.virtual_camera.microphone_off).then_some(latency);
             }
-            None => self.vcam = None,
+            None => {
+                self.vmic = None;
+                self.vcam = None;
+                self.vmic_wanted = None;
+            }
         }
         self.update_virtual_camera();
 
@@ -294,16 +304,26 @@ impl Engine {
                 "Connect a source to a file output to record."
             ));
         }
+        // Files need a folder the user chose (the app asks for it before it gets here).
+        let mut bases: Vec<std::path::PathBuf> = Vec::new();
+        for n in &files {
+            match crate::locations::resolve_folder(&n.settings.file_recorder) {
+                Some(folder) => bases.push(folder),
+                None => anyhow::bail!(mc_model::i18n::tr(
+                    "Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.",
+                    "Choose a folder for your recordings to start recording."
+                )),
+            }
+        }
         let now = crate::clock::now();
         let session = Arc::new(crate::session::RecordingSession::new(now));
         let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
-        let bases: Vec<std::path::PathBuf> = files.iter().map(|n| base_folder(&n.settings.file_recorder)).collect();
         let folder_name = mc_model::naming::project_folder(&project.name, project.recording_folder_name.as_deref(), &bases);
         let mut sinks = Vec::new();
         let mut errors = Vec::new();
-        for n in &files {
+        for (n, base) in files.iter().zip(&bases) {
             let s = &n.settings.file_recorder;
-            let folder = base_folder(s).join(&folder_name);
+            let folder = base.join(&folder_name);
             if let Err(e) = std::fs::create_dir_all(&folder) {
                 errors.push(format!("{}: {e}", n.name));
                 continue;
@@ -317,14 +337,13 @@ impl Engine {
             };
             let ext = s.file_extension(has_video, if stems.is_empty() { 0 } else { tracks });
             let path = mc_model::naming::take_file(&folder, &n.name, &stamp, ext);
-            match FileSink::new(n.id, &n.name, path, s, has_video.then(|| n.output_size()), &stems, session.clone()) {
-                Ok(sink) => {
-                    let sink = Arc::new(sink);
-                    if let Some(rt) = self.outputs.get(&n.id) {
-                        rt.sinks.lock().push(sink.clone() as Arc<dyn Sink>);
-                    }
-                    sinks.push(sink);
-                }
+            let began = std::time::Instant::now();
+            let made = FileSink::new(n.id, &n.name, path, s, has_video.then(|| n.output_size()), &stems, session.clone());
+            if crate::timing::enabled() {
+                eprintln!("timing file {} ready after {:.2} s", n.name, began.elapsed().as_secs_f64());
+            }
+            match made {
+                Ok(sink) => sinks.push((n.id, Arc::new(sink))),
                 Err(e) => errors.push(format!("{}: {e:#}", n.name)),
             }
         }
@@ -340,9 +359,19 @@ impl Engine {
         if sinks.is_empty() && stream_targets.is_empty() {
             anyhow::bail!(errors.join("\n"));
         }
-        // Erst jetzt beginnt die Aufnahme: alle Dateien sind bereit.
+        // Erst jetzt beginnt die Aufnahme: alle Dateien sind bereit. Only now do the outputs get
+        // their files, too: one attached while the others were still being set up took pictures
+        // with times before the final start – and then, the start having moved, refused every
+        // picture until time had caught up with those: the file began with what was on before
+        // the recording, standing still for as long as the other files took to get ready.
         let start = crate::clock::now();
         session.set_start(start);
+        for (id, sink) in &sinks {
+            if let Some(rt) = self.outputs.get(id) {
+                rt.sinks.lock().push(sink.clone() as Arc<dyn Sink>);
+            }
+        }
+        let sinks: Vec<Arc<FileSink>> = sinks.into_iter().map(|(_, sink)| sink).collect();
         let mut live = Vec::new();
         for (id, settings, loc) in stream_targets {
             let s = crate::stream_sink::StreamSink::start(settings, loc, start);
@@ -357,11 +386,64 @@ impl Engine {
         Ok(folder_name)
     }
 
-    /// „Nur während der Aufnahme“: sonst zeigt die Kamera den Platzhalter.
-    fn update_virtual_camera(&self) {
-        if let Some((_, only_recording, sink)) = &self.vcam {
-            sink.set_enabled(!*only_recording || self.recording.is_some());
+    /// „Nur während der Aufnahme“: sonst zeigt die Kamera den Platzhalter. With it the virtual
+    /// microphone (Mac: `updateVirtualMicrophone`): the sound of the camera output is offered as
+    /// a microphone, silent while the camera shows its standby picture. (The camera's pictures
+    /// wait for their sound while a program listens: the microphone sees to that itself.)
+    fn update_virtual_camera(&mut self) {
+        let enabled = self.vcam.as_ref().is_some_and(|(_, only_recording, _)| !*only_recording || self.recording.is_some());
+        match self.vmic_wanted {
+            None => {
+                self.vmic = None;
+                self.vmic_failed = None;
+            }
+            Some(latency) => {
+                if self.vmic.is_none() && self.vmic_failed.as_ref().is_none_or(|(_, at)| at.elapsed().as_secs() >= 5) {
+                    let program = self.vcam.as_ref().and_then(|(id, _, sink)| self.outputs.get(id).map(|rt| (rt.program.clone(), sink.clone())));
+                    if let Some((program, sink)) = program {
+                        match crate::vmic::VirtualMicrophone::start(program, latency, sink) {
+                            Ok(mic) => {
+                                self.vmic = Some(mic);
+                                self.vmic_failed = None;
+                            }
+                            Err(e) => {
+                                eprintln!("Virtual microphone: {e:#}");
+                                self.vmic_failed = Some((format!("{e:#}"), std::time::Instant::now()));
+                            }
+                        }
+                    }
+                }
+                if let Some(mic) = &self.vmic {
+                    // an effect added, the output moved along a chain: the same microphone goes on
+                    mic.set_latency(latency);
+                    mic.set_silent(!enabled);
+                }
+            }
         }
+        if let Some((_, _, sink)) = &self.vcam {
+            sink.set_enabled(enabled);
+        }
+    }
+
+    /// The virtual microphone, if the project has a camera output that offers one: who uses it,
+    /// or why it could not be offered.
+    pub fn virtual_microphone(&self) -> Option<Result<crate::vmic::Use, String>> {
+        self.vmic_wanted?;
+        match (&self.vmic, &self.vmic_failed) {
+            (Some(mic), _) => Some(Ok(mic.in_use())),
+            (None, Some((error, _))) => Some(Err(error.clone())),
+            (None, None) => None,
+        }
+    }
+
+    /// Is a program listening to the virtual microphone right now?
+    pub fn virtual_microphone_live(&self) -> bool {
+        self.vmic.as_ref().is_some_and(|mic| mic.in_use() == crate::vmic::Use::Listening)
+    }
+
+    /// How long the camera holds its pictures back right now, in seconds (0: not at all).
+    pub fn virtual_camera_delay(&self) -> f64 {
+        self.vcam.as_ref().map_or(0.0, |(_, _, sink)| sink.delay())
     }
 
     /// The virtual camera, if there is a camera output: how it is being offered right now (None:

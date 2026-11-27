@@ -74,11 +74,28 @@ struct FileRow {
     modified: SystemTime,
 }
 
-/// Der Ordner des Projekts neben seinen Aufnahmen.
-pub fn project_folder(app: &App) -> PathBuf {
-    let base = mc_engine::engine::base_folder(&Default::default());
+/// Der Ordner des Projekts neben seinen Aufnahmen. `None`: the recordings folder is not chosen yet.
+pub fn project_folder(app: &App) -> Option<PathBuf> {
+    let base = mc_engine::locations::default_folder()?;
     let name = app.project.recording_folder_name.clone().unwrap_or_else(|| mc_model::naming::sanitize(&app.project.name));
-    base.join(name)
+    Some(base.join(name))
+}
+
+/// The folder an export goes into: the one chosen for this export, else the project's – asking
+/// for the recordings folder if there is none yet (the first export without a folder of its own).
+fn export_folder(app: &mut App) -> Option<PathBuf> {
+    if let Some(folder) = app.editor.export.destination.clone().or_else(|| project_folder(app)) {
+        return Some(folder);
+    }
+    app.require_recordings_folder()?;
+    project_folder(app)
+}
+
+impl ExportState {
+    /// Look through the project's folder again with the next frame.
+    pub fn rescan(&mut self) {
+        self.scanned = None;
+    }
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, icon: &str, color: Color32, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -194,7 +211,7 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     if app.editor.export.name.is_empty() {
         app.editor.export.name = app.project.name.clone();
     }
-    let folder = app.editor.export.destination.clone().unwrap_or_else(|| project_folder(app));
+    let folder: Option<PathBuf> = app.editor.export.destination.clone().or_else(|| project_folder(app));
     let exporting = matches!(app.editor.export.status, ExportStatus::Exporting(..));
     {
         let e = &mut app.editor.export;
@@ -235,9 +252,12 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
             ui.end_row();
             ui.label(tr("Sichern in", "Save in"));
             ui.horizontal(|ui| {
-                ui.label(folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).on_hover_text(folder.display().to_string());
+                match &folder {
+                    Some(f) => ui.label(f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).on_hover_text(mc_engine::locations::display_path(f)),
+                    None => ui.label(egui::RichText::new(tr("Noch nicht gewählt", "Not chosen yet")).color(p.secondary)),
+                };
                 if ui.add_enabled(!exporting, egui::Button::new(tr("Auswählen …", "Choose …"))).clicked() {
-                    if let Some(f) = rfd::FileDialog::new().set_directory(&folder).pick_folder() {
+                    if let Some(f) = rfd::FileDialog::new().set_directory(folder.clone().unwrap_or_else(mc_engine::locations::suggested_start)).pick_folder() {
                         e.destination = Some(f);
                     }
                 }
@@ -283,23 +303,27 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         let label = if again { tr("Erneut exportieren", "Export Again") } else { tr("Exportieren", "Export") };
         let button = egui::Button::new(egui::RichText::new(format!("{}  {label}", ph::EXPORT)).color(Color32::WHITE).font(theme::semibold(13.0))).fill(p.accent).corner_radius(16.0).min_size(Vec2::new(ui.available_width(), 32.0));
         if ui.add_enabled(!exporting && !tl.is_empty(), button).clicked() {
-            let target = mc_engine::export::file_path(&folder, &base_name(app), app.editor.export.format.extension());
-            if target.exists() {
-                app.editor.export.existing = Some(target);
-            } else {
-                start(app, folder.clone(), false);
+            // The first export without a folder of its own asks for the recordings folder.
+            if let Some(folder) = export_folder(app) {
+                let target = mc_engine::export::file_path(&folder, &base_name(app), app.editor.export.format.extension());
+                if target.exists() {
+                    app.editor.export.existing = Some(target);
+                } else {
+                    start(app, folder, false);
+                }
             }
         }
         if tl.is_empty() {
             ui.label(egui::RichText::new(tr("Der Schnitt ist leer – nimm etwas auf und wähle „Jetzt schneiden“.", "The edit is empty – record something and choose “Cut Now”.")).font(theme::regular(11.0)).color(p.secondary));
         }
     }
-    confirm_replace(app, ui.ctx(), p, folder);
+    confirm_replace(app, ui.ctx(), p);
 }
 
 /// „„Name.mp4“ gibt es schon. Möchtest du die Datei ersetzen?“
-fn confirm_replace(app: &mut App, ctx: &egui::Context, p: &Palette, folder: PathBuf) {
+fn confirm_replace(app: &mut App, ctx: &egui::Context, p: &Palette) {
     let Some(existing) = app.editor.export.existing.clone() else { return };
+    let folder = existing.parent().map(PathBuf::from).unwrap_or_default();
     let file = existing.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let dir = existing.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let de = mc_model::i18n::lang() == mc_model::i18n::Lang::De;
@@ -344,8 +368,10 @@ fn confirm_replace(app: &mut App, ctx: &egui::Context, p: &Palette, folder: Path
 /// a new name if one of that name is there – what the Export button does when nothing is in
 /// the way.
 pub fn begin(app: &mut App) {
-    let folder = app.editor.export.destination.clone().unwrap_or_else(|| project_folder(app));
-    start(app, folder, false);
+    match export_folder(app) {
+        Some(folder) => start(app, folder, false),
+        None => app.editor.export.status = ExportStatus::Failed(tr("Wähle einen Ordner für deine Aufnahmen, um zu exportieren.", "Choose a folder for your recordings to export.").to_string()),
+    }
 }
 
 fn base_name(app: &App) -> String {
@@ -412,10 +438,15 @@ pub fn poll(app: &mut App) {
 }
 
 fn files(app: &mut App, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
-    let folder = project_folder(app);
+    // Until the recordings folder is chosen there is no project folder: the list stays empty.
+    let chosen = project_folder(app);
+    let folder = chosen.clone().unwrap_or_default();
     let stale = app.editor.export.scanned.as_ref().is_none_or(|(f, t)| *f != folder || t.elapsed().as_secs() > 5);
     if stale {
-        let mut rows: Vec<FileRow> = std::fs::read_dir(&folder)
+        let mut rows: Vec<FileRow> = chosen
+            .as_ref()
+            .ok_or(())
+            .and_then(|folder| std::fs::read_dir(folder).map_err(|_| ()))
             .map(|d| {
                 d.filter_map(|e| e.ok())
                     .filter(|e| e.path().extension().and_then(|x| x.to_str()).is_some_and(|x| ["mp4", "mov", "m4a", "wav"].contains(&x.to_lowercase().as_str())))
@@ -462,14 +493,30 @@ fn files(app: &mut App, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(format!("{} „{}“", tr("Dateien von", "Files of"), app.project.name)).font(theme::semibold(15.0)));
-            ui.label(egui::RichText::new(folder.display().to_string()).font(theme::regular(11.0)).color(p.secondary));
+            let shown = match &chosen {
+                Some(folder) => mc_engine::locations::display_path(folder),
+                None => tr("Der Aufnahmeordner ist noch nicht gewählt – die erste Aufnahme fragt danach.", "The recordings folder is not chosen yet – the first recording asks for it.").to_string(),
+            };
+            // (a long path ends in "…" before the buttons on the right, and shows whole on hover)
+            ui.set_max_width((ui.available_width() - 150.0).max(120.0));
+            ui.add(egui::Label::new(egui::RichText::new(&shown).font(theme::regular(11.0)).color(p.secondary)).truncate()).on_hover_text(shown);
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(ph::ARROW_CLOCKWISE).on_hover_text(tr("Aktualisieren", "Refresh")).clicked() {
                 app.editor.export.scanned = None;
             }
-            if ui.button(tr("Ordner zeigen", "Show Folder")).clicked() {
-                open_path(&folder);
+            match &chosen {
+                Some(folder) => {
+                    if ui.button(tr("Ordner zeigen", "Show Folder")).clicked() {
+                        // (a project that has not recorded yet has no folder: show where it will be)
+                        open_path(if folder.is_dir() { folder } else { folder.parent().unwrap_or(folder) });
+                    }
+                }
+                None => {
+                    if ui.button(tr("Aufnahmeordner wählen …", "Choose Recordings Folder …")).clicked() {
+                        app.choose_recordings_folder();
+                    }
+                }
             }
         });
     });

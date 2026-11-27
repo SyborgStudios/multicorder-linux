@@ -779,3 +779,25 @@ fn presenter_gives_similar_small_pictures_one_shape() {
     let mixed = arrange_shaped(LayoutPreset::Presenter, &[a, b, c], Some(a), &LayoutStyle::default(), LANDSCAPE, &mixed_shapes, &existing[..3]);
     assert!(mixed.iter().all(|x| !x.harmonized));
 }
+
+#[test]
+fn a_camera_output_offers_its_microphone_unless_switched_off() {
+    let mut p = Project::new("Test");
+    let camera = p.add_node(NodeKind::VirtualCamera, None, [0.0, 0.0]);
+    assert!(!p.node(camera).unwrap().settings.virtual_camera.microphone_off);
+    // a project saved before there was a microphone: offered
+    let mut saved: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    fn forget(value: &mut serde_json::Value, key: &str) -> usize {
+        match value {
+            serde_json::Value::Object(map) => map.remove(key).is_some() as usize + map.values_mut().map(|v| forget(v, key)).sum::<usize>(),
+            serde_json::Value::Array(list) => list.iter_mut().map(|v| forget(v, key)).sum(),
+            _ => 0,
+        }
+    }
+    assert_eq!(forget(&mut saved, "microphoneOff"), 1);
+    let old = Project::from_json(&saved.to_string()).unwrap();
+    assert!(!old.node(camera).unwrap().settings.virtual_camera.microphone_off);
+    // switched off, it stays off in the saved project
+    p.node_mut(camera).unwrap().settings.virtual_camera.microphone_off = true;
+    assert!(Project::from_json(&p.to_json()).unwrap().node(camera).unwrap().settings.virtual_camera.microphone_off);
+}

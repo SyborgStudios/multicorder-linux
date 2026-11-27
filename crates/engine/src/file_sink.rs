@@ -5,7 +5,7 @@
 //! writing fragments every 5 s (a crash costs the last seconds at most); WAV: `wavenc`.
 
 use crate::audio_timeline::CHANNELS;
-use crate::compositor::readback;
+use crate::compositor::{readback, readback_start, PendingReadback, ReadbackPool};
 use crate::encode::{self, RateControl};
 use crate::gpu::Gpu;
 use crate::output::{Sink, BLOCK};
@@ -18,7 +18,8 @@ use mc_model::settings::{AudioCodec, AudioTracks, FileRecorderSettings};
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -52,10 +53,69 @@ pub struct FileSink {
     stems: Vec<Uuid>,
     session: Arc<RecordingSession>,
     last_video: Mutex<Option<u64>>,
-    dropped: AtomicU64,
-    frames: AtomicU64,
+    dropped: Arc<AtomicU64>,
+    frames: Arc<AtomicU64>,
+    /// Pictures on their way from the graphics card to the encoder: the writer thread waits for
+    /// them, so that the output's own pace does not hang on the graphics card. `None` after `finish`.
+    pending: Mutex<Option<SyncSender<(PendingReadback, u64)>>>,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pool: Arc<ReadbackPool>,
     error: Mutex<Option<String>>,
     max_time: Mutex<f64>,
+}
+
+/// Pictures that may be on their way at once (8 MB each at 1080p); if the writer does not keep
+/// up, one is left out.
+const PENDING_PICTURES: usize = 4;
+
+/// `MULTICORDER_SYNC_READBACK=1`: wait for the graphics card in the output's own thread, as
+/// before – to compare.
+fn sync_readback() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MULTICORDER_SYNC_READBACK").is_some())
+}
+
+/// The writer of a file's pictures: waits for each one to come back from the graphics card and
+/// gives it to the encoder, in the order they were drawn.
+fn start_writer(src: gst_app::AppSrc, pool: Arc<ReadbackPool>, dropped: Arc<AtomicU64>, frames: Arc<AtomicU64>) -> (SyncSender<(PendingReadback, u64)>, Option<std::thread::JoinHandle<()>>) {
+    let (tx, rx) = sync_channel::<(PendingReadback, u64)>(PENDING_PICTURES);
+    let handle = std::thread::Builder::new()
+        .name("file-writer".into())
+        .spawn(move || {
+            let timing = crate::timing::enabled();
+            let (mut n, mut waited, mut pushed, mut failed) = (0u32, 0f64, 0f64, 0u32);
+            while let Ok((pending, pts)) = rx.recv() {
+                let begin = std::time::Instant::now();
+                let pixels = pending.finish(&pool);
+                let back = std::time::Instant::now();
+                match pixels {
+                    Some(pixels) => {
+                        let mut buf = gst::Buffer::from_mut_slice(pixels);
+                        buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
+                        if src.push_buffer(buf).is_err() {
+                            dropped.fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            frames.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    None => {
+                        failed += 1;
+                        dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                if timing {
+                    n += 1;
+                    waited += (back - begin).as_secs_f64();
+                    pushed += back.elapsed().as_secs_f64();
+                    if n == 150 {
+                        eprintln!("timing file writer: waited {:.1} ms for the graphics card, {:.1} ms to hand over, {failed} of 150 without a picture", waited / 150.0 * 1e3, pushed / 150.0 * 1e3);
+                        (n, waited, pushed, failed) = (0, 0.0, 0.0, 0);
+                    }
+                }
+            }
+        })
+        .ok();
+    (tx, handle)
 }
 
 impl FileSink {
@@ -141,6 +201,17 @@ impl FileSink {
             })
             .collect();
         pipeline.set_state(gst::State::Playing)?;
+        let dropped = Arc::new(AtomicU64::new(0));
+        let frames = Arc::new(AtomicU64::new(0));
+        let pool = Arc::new(ReadbackPool::default());
+        let (pending, writer) = match &video {
+            Some(src) if !sync_readback() => {
+                let (tx, handle) = start_writer(src.clone(), pool.clone(), dropped.clone(), frames.clone());
+                // no thread to be had: read back in the output's thread after all
+                (handle.is_some().then_some(tx), handle)
+            }
+            _ => (None, None),
+        };
         Ok(FileSink {
             output,
             output_name: output_name.to_string(),
@@ -151,8 +222,11 @@ impl FileSink {
             stems: stems.iter().map(|(id, _)| *id).collect(),
             session,
             last_video: Mutex::new(None),
-            dropped: AtomicU64::new(0),
-            frames: AtomicU64::new(0),
+            dropped,
+            frames,
+            pending: Mutex::new(pending),
+            writer: Mutex::new(writer),
+            pool,
             error: Mutex::new(None),
             max_time: Mutex::new(0.0),
         })
@@ -167,6 +241,11 @@ impl FileSink {
 
     /// Alle Spuren beenden und warten, bis die Datei abgeschlossen ist.
     pub fn finish(&self) -> RecordingResult {
+        // First the pictures that are still on their way, then the end of the track
+        drop(self.pending.lock().take());
+        if let Some(w) = self.writer.lock().take() {
+            let _ = w.join();
+        }
         if let Some(v) = &self.video {
             let _ = v.end_of_stream();
         }
@@ -235,13 +314,23 @@ impl Sink for FileSink {
             }
             *last = Some(pts);
         }
-        let pixels = readback(gpu, texture);
-        let mut buf = gst::Buffer::from_mut_slice(pixels);
-        buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
-        if v.push_buffer(buf).is_err() {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.frames.fetch_add(1, Ordering::Relaxed);
+        match self.pending.lock().as_ref() {
+            // The copy is ordered here, in the order the pictures are drawn; waiting for it and
+            // handing it to the encoder is the writer's part.
+            Some(writer) => {
+                if writer.try_send((readback_start(gpu, texture, &self.pool), pts)).is_err() {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            None => {
+                let mut buf = gst::Buffer::from_mut_slice(readback(gpu, texture));
+                buf.get_mut().unwrap().set_pts(gst::ClockTime::from_nseconds(pts));
+                if v.push_buffer(buf).is_err() {
+                    self.dropped.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.frames.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
         self.note_time(rel);
         self.check_bus();

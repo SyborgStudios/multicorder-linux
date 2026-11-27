@@ -23,10 +23,15 @@ Free software under the GNU General Public License, version 3 or later – see [
   starts.
 - **Outputs:**
   - *File:* H.264 or HEVC with AAC or PCM, as MP4, MOV, M4A or WAV; landscape 16:9 or portrait
-    9:16. Sound as a mix, as separate tracks per input, or both. Every project gets its own folder.
+    9:16. Sound as a mix, as separate tracks per input, or both. Recordings go into a folder you
+    choose – the first recording asks for it, *File › Choose Recordings Folder …* changes it –
+    and every project gets its own folder inside. An output can record into a folder of its own.
   - *Livestream:* Twitch, YouTube or your own RTMP(S) server. Reconnects by itself; if the upload
     is too slow, pictures are dropped instead of falling behind, the sound keeps running.
-  - *Virtual camera:* the program picture as a camera in other apps.
+  - *Virtual camera:* the program picture as a camera in other apps – and its sound as a
+    microphone, *Multicorder Microphone*, for the meeting app that takes the camera. While a
+    program listens to the microphone, the camera holds its pictures back until their sound is
+    there, so both arrive together.
 - **Compositing:** a node that arranges pictures and mixes sound like an output, but writes
   nothing itself – combine once, use several times. Right-click it (or use the inspector) to
   send it to a recording, a livestream or the virtual camera; "Add Recording" in its footer does
@@ -187,6 +192,21 @@ rights – or load it yourself:
 sudo modprobe v4l2loopback devices=1 video_nr=42 'card_label=Multicorder Camera' exclusive_caps=1
 ```
 
+**Virtual microphone.** The Mac needs a driver for it that is installed separately. Linux needs
+nothing: PipeWire lets a program offer a microphone, so *Multicorder Microphone* is there
+whenever a project has a virtual camera output, for programs that use PipeWire and for programs
+that use the PulseAudio protocol (browsers, Zoom, Teams). It carries that output's mix – what is
+plugged into the virtual camera node's sound input – and is gone when Multicorder quits. It has
+the lowest priority, so it does not take the default microphone's place while there is another
+one, and *Offer Sound as Microphone* in the camera's inspector switches it off. Meeting apps take picture and sound from two devices and
+play both as they arrive, and the sound comes 0.17 s after the picture (the mixer's latency):
+so while a program is recording from the microphone, the camera shows every picture that much
+later; while none is (the meeting app uses a real microphone), pictures go out at once. Whether
+somebody listens is asked from the sound server twice a second, through the PulseAudio
+protocol; where that is not there, the pictures are held back whenever the microphone is
+offered. Keep the meeting's own sound (system audio) out of that output, or the others hear
+themselves; for music, switch off noise suppression in the meeting app.
+
 **Global shortcuts** go through the desktop's GlobalShortcuts portal, which only serves installed
 programs: the desktop entry has to be there (`tools/install.sh`). KDE and GNOME then ask you to
 confirm the keys (Ctrl+Alt+Shift+R record/stop, +P pause, +1–5 arrangement). Hyprland wants them
@@ -252,7 +272,7 @@ crates/model     the project: nodes, cables, arrangements, scenes, mixer, edit t
 crates/engine    media: one small GStreamer pipeline per source on a shared clock, pictures as GPU
                  textures in hubs, sound in timelines by sample position; compositor (wgpu) and
                  mixer in Rust; outputs fed through appsrc into encoders and muxers
-  src/platform   the Linux desktop: portals, keyring, fonts, folders
+  src/platform   the Linux desktop: portals, keyring, fonts, folders, the settings file
 app              the interface (egui), sharing the engine's wgpu device so previews need no copy
 packaging        desktop entry, icons, AppStream metadata, PKGBUILD
 ```
@@ -268,13 +288,20 @@ An output draws at its frame rate by its own clock – unless it shows other out
 of what the file records): then it draws when each of them has a new picture, so that every
 picture arrives exactly once.
 
+A file's pictures are ordered back from the graphics card by the output that drew them and
+waited for by a writer thread of the file, so an output's pace does not hang on the graphics
+card. The interface draws 30 times a second, not at the screen's rate: it shares the graphics
+card with the outputs. `MULTICORDER_TIMING=1` prints how evenly each output draws, how long its
+pictures wait for the graphics card, and how often the interface draws.
+
 Headless trial runs of the engine live in `crates/engine/examples` (`record`, `formats`,
-`sources`, `compose`, `effects`, `voice`, `loopback`, `stream`, `chain`, `guest`, `vcam`,
-`edit_export`, `transcribe` …); `gpu_info` shows what the graphics driver offers. The app itself can be driven
-by a script for end-to-end checks and pictures of each state:
+`multi_record`, `sources`, `compose`, `effects`, `voice`, `loopback`, `stream`, `chain`, `guest`,
+`vcam`, `vmic`, `edit_export`, `transcribe` …); `gpu_info` shows what the graphics driver offers.
+The app itself can be driven by a script for end-to-end checks and pictures of each state. A
+script cannot answer the dialog for the recordings folder, so it is given one:
 
 ```sh
-multicorder --demo --script "wait 2; record; wait 3; stop; idle; cut; idle; export h264; idle; shot edit.png; quit"
+MULTICORDER_RECORDINGS=/tmp/takes multicorder --demo --script "wait 2; record; wait 3; stop; idle; cut; idle; export h264; idle; shot edit.png; quit"
 ```
 
 Screen and window capture can be tried without anyone answering the share dialog, on a throwaway
@@ -304,6 +331,8 @@ multicorder --selftest-sync-click --microphone NAME   # audible: the clicks alon
 | `MULTICORDER_SOFTWARE_DECODE=1` | do not use the graphics card for decoding in the editor |
 | `MULTICORDER_TEST_SCREEN=<PipeWire node>` | for tests: screen and window sources read this node instead of asking the desktop |
 | `MULTICORDER_SYNC_SPEAKER=<output device>` | the output "Check Sync" plays its clicks on |
+| `MULTICORDER_RECORDINGS=<folder>` | record and export into this folder and ask for none (scripts, trial runs) |
+| `MULTICORDER_TIMING=1` | print how evenly outputs and interface draw (to stderr) |
 | `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
 | `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
 

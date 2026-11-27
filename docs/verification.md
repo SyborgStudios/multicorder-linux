@@ -1,6 +1,6 @@
 # What was checked on Linux, and how
 
-State of 25 November 2026. Every line under "Checked" was run on the machine below and measured
+State of 27 November 2026. Every line under "Checked" was run on the machine below and measured
 or looked at; nothing is listed there because it compiles. What could not be run is at the end.
 
 **Machine:** Intel Core i3-8100T (4 cores), UHD Graphics 630, Logitech C270 webcam, RØDE NT1 5th
@@ -15,7 +15,7 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-172 automated tests pass (`cargo test`): 103 of the project model (ported from the Mac's), 61 of
+187 automated tests pass (`cargo test`): 104 of the project model (ported from the Mac's), 75 of
 the engine, 8 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
@@ -34,10 +34,36 @@ them back (Vulkan and OpenGL).
 | No frames dropped in any of these | |
 
 The format run (`formats`) fails by itself when a flash is more than 12 ms from its beep or when
-one is missing. Its case with three files at once is real work for this computer: with another
-program drawing all the time (a browser, Multicorder's own window), flashes came up to 20 ms
-late and went missing in all three files, the directly fed ones included; on the quiet machine
-all were at +1 ms.
+one is missing. All 13 of its cases pass, each at +1 ms (720p60: −7 ms).
+
+### Several files at once
+
+Three files with pictures at once is real work for this computer, and up to version 0.2.0 it did
+not hold when something else was drawing on the same graphics card – Multicorder's own window
+was enough. Measured on 27 November, old build against new in the same hour:
+
+| | 0.2.0 | now |
+|---|---|---|
+| `formats`' three files (two of them 1080p, one chained), Multicorder's window open next to it, 8 s, two runs each | 4 to 7 of 8 flashes in the files, −18 to +15 ms | **all 8 in every file, +1 to +3 ms** |
+| The app itself recording three 1080p files of test pictures, its window open, 15 s | 399, 420 and 428 of 455 pictures in the files | **454 or 455 of 455 in every file**, three runs |
+| The same, 10 s | 253 to 286 of 305 (two runs) | 304 or 305 of 305 (two runs) |
+| How often the interface draws (demo project) | 60.0 frames a second – the screen's rate | 29.9 |
+| Processor time of the app showing the demo project for 17 s | 2.40 s | 1.37 s |
+
+What made the difference, tried apart (`formats`' three files, window open): with the window at
+30 frames a second but pictures still read back in the output's own thread, flashes were
+missing and up to 23 ms off as before; with the window still at 60 but pictures read back on
+the file's writer thread, all were there at +1 to +3 ms. The outputs then draw 33.3 ms apart
+with none of 150 late, while a picture waits 15 to 23 ms for the graphics card
+(`MULTICORDER_TIMING=1`) – a wait the output used to sit through itself.
+
+Where the flashes lie in those files of the app: within +0 to +3 ms of their beeps in 10 of
+the 15 files of five runs; in the other five, single flashes strayed – a picture early (−31 ms)
+at worst, more often 10 to 20 ms. No picture was missing in any of them. Each of those outputs
+has a test picture of its own; the likely reason is that a picture is stamped with a smoothed
+time rather than with the time of what it shows, which is off by up to a picture when source
+and output happen to tick at the same moment. That was so before (it shows in older runs as
+"+1 to +4 ms" and "+1 to +9 ms") and is not followed up here.
 
 ### Sources
 
@@ -102,6 +128,16 @@ all were at +1 ms.
   Whether it is the nested test desktop or can happen on a real one is not known.
 - A microphone with a remembered delay, added from the library by a double-click, starts with it
   (−85 ms); one without starts at 0.
+- Run again on 27 November, when the app's window had come down from 60 to 30 pictures a
+  second: all 14 checks pass in four runs, but the figures sit lower – sound behind picture −17,
+  −8, +1 and −3 ms; the microphone set 120 ms late found at +99 to +123 ms. That is the rig, not
+  the measurement: its stand-in camera is a capture of the screen, which delivers a picture
+  when the screen changes, and the window's redraws are most of what changes it. With the new
+  engine and the window put back to 60 for three runs, the figures were where they had been
+  (+18, −2, +1 ms; +124 to +140 ms), as were three runs of 0.2.0 in the same hour (+17, −2,
+  +6 ms; +126 to +143 ms). The window stopped drawing after the check (see "Not settled" above)
+  in one of three runs with 0.2.0 and one of three with the window at 60, and in none of the
+  four at 30 – too few to say it is gone.
 - The analysis has its tests from the Mac: a flash found within 4 ms from 30 pictures a second,
   a click to the millisecond – also a quiet one in room noise, by its pitch –, the part of the
   picture that answers, the median of the flashes, which of the two was missing, the suggested
@@ -126,7 +162,27 @@ all were at +1 ms.
   240 pictures once in each of the five runs counted.
 - **Virtual camera** as a PipeWire node: listed as "Multicorder Camera", another program reads
   1920×1080 at 30 fps with the right picture; with "only while recording" and no recording, the
-  standby picture. Not offered among Multicorder's own cameras.
+  standby picture. Not offered among Multicorder's own cameras. Read again on 27 November, now
+  that its pictures come back from the graphics card on the camera's own thread: 270 pictures in
+  8.9 s directly, 384 in 12.9 s while they were being held back for the microphone, the colour
+  bars in place.
+- **Virtual microphone** (`vmic`, test picture and test tone into a virtual camera output):
+  - Listed as "Multicorder Microphone" (`multicorder-microphone`) by PipeWire and through the
+    PulseAudio protocol, next to the camera. The system's default microphone stayed what it
+    was. Not offered among Multicorder's own microphones. Gone when the program ends.
+  - Four recorders, one after the other and two at once – `pw-record` and `parec` – each got
+    the steady test tone for 5 to 6 s at the level it was mixed (−18 dB) without a single gap;
+    the only silence is 10 to 63 ms at the very start, while the node wakes up.
+  - The app notices a recorder within half a second ("Listening", pictures held back 170 ms)
+    and its leaving as quickly (0 ms), every time.
+  - Picture against sound as a program gets them that takes both devices: a GStreamer pipeline
+    recorded "Multicorder Camera" (pictures stamped as they arrive) and "Multicorder
+    Microphone" into one file, and the flashes were measured against the beeps. Four runs:
+    **+4, −2, +1 and +2 ms** (median of 11 to 13 flashes each). The first flash of each run,
+    shown before the app had noticed the listener, came 145 to 157 ms before its beep – that
+    is what the camera would do without holding its pictures back.
+  - Switched off in the camera's inspector, there is no such microphone. With "only while
+    recording" and no recording it is there and silent: 5 s recorded from it, all zero.
 - **Compositing** (test picture and tone into a compositing node, outputs behind it):
   - Two files at once (`formats`, 1080p and 720p): each **+0 to +2 ms** picture against sound,
     equal lengths, every flash in both, nothing dropped. A compositing with nothing behind it
@@ -154,6 +210,23 @@ all were at +1 ms.
   - *The guest's own lip sync is not measured by this.* The test browser plays a camera file
     and a microphone file that it starts independently of each other: picture − sound in the
     recorded guest was −7 ms on one day and +38 to +51 ms in seven runs on another.
+
+### Recordings folder
+
+There is no pre-set folder any more; the app was driven through the cases by its script, with a
+configuration folder of its own:
+
+- Nothing chosen: Record does not start and says "Choose a folder for your recordings to start
+  recording."; the file output's inspector and the export area say "Not chosen yet"; an export
+  does not start either. (A script cannot answer the dialog, so the app does not open it for
+  one; it would at this point.)
+- A folder chosen (`folder PATH`, which does what the dialog does on OK): the recording lands in
+  `<folder>/<project>/`, the export next to it, and `~/.config/multicorder/settings.json` holds
+  the folder.
+- After a restart the app records into it without asking.
+- The folder moved away: Record asks again (refuses, in the script).
+- With `MULTICORDER_RECORDINGS` set, nobody is asked and everything goes there – the trial runs
+  and both suites on the throwaway desktop use that.
 
 ### Editing and export
 
@@ -203,6 +276,13 @@ Driven by its script mode (`--script`), with a picture of the window at every st
   grey symbol, "Off" in place of the picture, "Switched off" with "Turn On" in the inspector,
   "Test Pattern · Off" on its empty place in the live panel; "Turn On" in the node's right-click
   menu brings it back. Record with it off: the notice names it. In German and English.
+- The virtual camera's inspector, with a recorder listening from outside meanwhile: "Ready –
+  choose “Multicorder Microphone” …", then "A program is listening … the camera's picture waits
+  for its sound" and a microphone sign in the node's footer, then – "Offer Sound as Microphone"
+  unticked – neither, and the microphone gone from the system's list.
+- The recordings folder: the notice when Record has no folder, "Not chosen yet" in the file
+  output's inspector and in the export area with its button, "Choose Recordings Folder …" in
+  the File menu (opened by a click), the list of the project's files once a folder is chosen.
 - "Check Sync …": opened from the script with the C270 and its microphone from the template, it
   picks the camera and the microphone that go into the same recording, names the output the
   clicks will come from, and says why it cannot start (no camera yet, the camera switched off).
@@ -302,8 +382,9 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   all of them did. The trial says so itself instead of passing.
 - Three files at once (`formats`, two of them 1080p) while a browser was drawing on the same
   graphics card: flashes up to 38 ms off or missing in all three files, the directly fed ones
-  included. The build from the day before did the same in the same hour; on a quiet machine the
-  case is at +1 ms.
+  included – with the builds up to 0.2.0. Since then pictures are read back on the files' own
+  threads (see "Several files at once"), and with Multicorder's own window drawing next to it
+  the case holds at +1 to +3 ms. It was not run again with a browser.
 
 ## Not checked
 
@@ -326,7 +407,17 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   to the sound card's own speakers – this machine has none), and under X11, where the main
   window flashes where it is and the time on screen is assumed.
 - **Virtual camera through v4l2loopback** (for Zoom, Teams, Chrome): the kernel module is not
-  installed here and loading it needs administrator rights.
+  installed here and loading it needs administrator rights. So the pictures held back for the
+  microphone were only seen on the PipeWire camera.
+- **The virtual microphone in a real meeting** – Zoom, Teams, a call in a browser, with a person
+  speaking: whether lips and voice fit on the far side, and what the meeting app's noise
+  suppression and echo cancellation make of a mix. What was measured is what a recording program
+  on this machine gets from the two devices. Nor was it tried on a system without the
+  PulseAudio protocol (the app then cannot tell whether somebody listens, and holds the
+  pictures back whenever the microphone is offered), or with two Multicorders running.
+- **The dialog for the recordings folder**, with a hand: the script chooses the folder the way
+  the dialog's answer does. In the Flatpak, a folder outside the videos folder reaches the
+  sandbox through the document portal and would show as a path under `/run/user/…/doc`.
 - Dialogs for opening and saving files, importing media, and drag and drop – they need a hand.
 - A guest sharing their screen; a full stream to Twitch or YouTube with a real key.
 - A person as guest, on another computer and network: what was tried is a browser on this
@@ -345,13 +436,31 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   kernels, or with AMD or NVIDIA graphics.
 - **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
   livestream, stream keys in the keyring, global shortcuts, a compositing, and Check Sync itself
-  with its dark screens and clicks. The kernel module for the virtual camera cannot be set up
+  with its dark screens and clicks. Nor, so far, anything of 27 November inside the sandbox: the
+  virtual microphone, the recordings folder, three files at once. The kernel module for the virtual camera cannot be set up
   from inside a sandbox at all.
 
 ## What testing changed
 
 Found by running, not by reading:
 
+- Three recordings at once lost pictures as soon as anything else drew on the graphics card,
+  the app's own window included. Each output waited in its own thread until the graphics card
+  had handed its picture back, and with three outputs and a window queueing there, that wait
+  ate their 33 ms. The Windows version had met the same and moved the wait to a writer thread
+  per file; done here, three files hold with the window open. (The second thing found on
+  Windows – the window drawing at the screen's 60 Hz because its title was set with every
+  frame, and because the toolkit takes a frame's length off any wait it is asked for – was true
+  here to the digit, 60.0 frames a second, and is fixed too; alone it did not save the three
+  files, but it halves what the window costs.)
+- The third fix from Windows, files joining their outputs only once all are ready, guards
+  against a file that begins with what was on before the recording. Here a file is ready in
+  0.01 s, so it could have cost a single picture; it is in for encoders that take longer.
+- A microphone made the way the camera is made (a PipeWire node that drives its listeners)
+  was listed and delivered nothing: 88 bytes in three seconds. As an ordinary stream of class
+  `Audio/Source`, run by the sound server's own clock, it delivers without a gap.
+- A script asked for its next frame every 30 ms, which the toolkit turned into the screen's
+  rate: every scripted check ran the window at 60 frames a second, and measurements with it.
 - A microphone whose sound is moved earlier was silent in the recording (as on the Mac, where
   it was found): the mixer had read that stretch before the sound arrived. Readers now wait as
   much longer as the sound is moved. Put back for one run, the check reads "0 of 6 clicks in

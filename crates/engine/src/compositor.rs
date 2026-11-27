@@ -323,3 +323,102 @@ pub fn readback(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
     }
     out
 }
+
+/// Buffers for reading pictures back, used again and again (a 1080p picture is 8 MB – not a new
+/// one for every picture).
+#[derive(Default)]
+pub struct ReadbackPool(parking_lot::Mutex<Vec<wgpu::Buffer>>);
+
+/// A picture on its way back from the graphics card: the copy is ordered, and waited for only in
+/// `finish` – on another thread than the one that draws the pictures on time.
+pub struct PendingReadback {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    /// says when the buffer can be read
+    mapped: std::sync::mpsc::Receiver<bool>,
+    /// bytes used per row, rows, length of a row in the buffer
+    row: u32,
+    rows: u32,
+    padded: u32,
+}
+
+/// Order the copy of a texture into a buffer, without waiting for it. The texture may be drawn
+/// into again right away: the graphics card works through what it is given in order.
+pub fn readback_start(gpu: &Gpu, texture: &wgpu::Texture, pool: &ReadbackPool) -> PendingReadback {
+    let size = texture.size();
+    let (w, h) = (size.width, size.height);
+    let padded = (4 * w).div_ceil(256) * 256;
+    let bytes = (padded * h) as u64;
+    let reused = {
+        let mut free = pool.0.lock();
+        free.iter().position(|b| b.size() == bytes).map(|i| free.swap_remove(i))
+    };
+    let buffer = reused.unwrap_or_else(|| {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        })
+    });
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(h) },
+        },
+        size,
+    );
+    gpu.queue.submit([enc.finish()]);
+    // Asked for right after the copy was handed in: the request then belongs to exactly this
+    // copy, and whichever thread next asks the device or hands something in sets it off.
+    let (tx, mapped) = std::sync::mpsc::channel();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r.is_ok());
+    });
+    PendingReadback { device: gpu.device.clone(), mapped, buffer, row: 4 * w, rows: h, padded }
+}
+
+impl PendingReadback {
+    /// Wait for the copy and take the pixels (RGBA, rows without padding). `None` if the graphics
+    /// card does not hand the buffer over.
+    pub fn finish(self, pool: &ReadbackPool) -> Option<Vec<u8>> {
+        // Asking without blocking: a waiting `poll` holds on to the device, and meanwhile no other
+        // thread (other outputs, the interface) can hand anything in. Ask, sleep a moment, ask.
+        let begin = std::time::Instant::now();
+        let ok = loop {
+            match self.mapped.try_recv() {
+                Ok(ok) => break ok,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            if begin.elapsed() > std::time::Duration::from_secs(2) {
+                break false;
+            }
+            let _ = self.device.poll(wgpu::Maintain::Poll);
+            if let Ok(ok) = self.mapped.try_recv() {
+                break ok;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        if !ok {
+            return None;
+        }
+        let row = self.row as usize;
+        let mut out = Vec::with_capacity(row * self.rows as usize);
+        {
+            let data = self.buffer.slice(..).get_mapped_range();
+            for y in 0..self.rows as usize {
+                let start = y * self.padded as usize;
+                out.extend_from_slice(&data[start..start + row]);
+            }
+        }
+        self.buffer.unmap();
+        let mut free = pool.0.lock();
+        if free.len() < 6 {
+            free.push(self.buffer);
+        }
+        Some(out)
+    }
+}

@@ -209,6 +209,8 @@ fn video_loop(
     let mut seq = 0u64;
     let mut tick = clock::now();
     let mut followed: Vec<Followed> = Vec::new();
+    // Measuring (`MULTICORDER_TIMING=1`): spacing of the pictures, time to draw and to hand on
+    let mut pace = crate::timing::enabled().then(Pace::default);
     while !stop.load(Ordering::SeqCst) {
         let cfg = config.lock().clone();
         let period = 1.0 / cfg.fps.max(1) as f64;
@@ -342,14 +344,59 @@ fn video_loop(
 
         let target = ring[next].clone();
         next = (next + 1) % ring.len();
+        let before_drawing = clock::now();
         compositor.render(&gpu, &target, cfg.composition.background, &layers);
+        let drawn = clock::now();
         seq += 1;
         hubs.publish(id, Frame { texture: target.clone(), time, mirrored: false, sequence: seq }, now);
         for s in sinks.lock().iter() {
             s.video(&gpu, &target, time);
         }
+        if let Some(pace) = pace.as_mut() {
+            pace.note(id, now, period, drawn - before_drawing, clock::now() - drawn);
+        }
     }
     hubs.clear(id);
+}
+
+/// How evenly an output draws (`MULTICORDER_TIMING=1`), reported every 150 pictures.
+#[derive(Default)]
+struct Pace {
+    last: Option<f64>,
+    pictures: u32,
+    spacing: f64,
+    longest: f64,
+    late: u32,
+    drawing: f64,
+    handing_on: f64,
+}
+
+impl Pace {
+    fn note(&mut self, id: Uuid, now: f64, period: f64, drawing: f64, handing_on: f64) {
+        if let Some(last) = self.last {
+            let spacing = now - last;
+            self.spacing += spacing;
+            self.longest = self.longest.max(spacing);
+            self.late += (spacing > 1.5 * period) as u32;
+            self.pictures += 1;
+        }
+        self.last = Some(now);
+        self.drawing += drawing;
+        self.handing_on += handing_on;
+        if self.pictures == 150 {
+            let each = |sum: f64| sum / 150.0 * 1e3;
+            eprintln!(
+                "timing output {}: pictures {:.1} ms apart (longest {:.1}, {} of 150 late), drawing {:.1} ms, sinks {:.1} ms",
+                &id.to_string()[..4],
+                each(self.spacing),
+                self.longest * 1e3,
+                self.late,
+                each(self.drawing),
+                each(self.handing_on)
+            );
+            *self = Pace { last: self.last, ..Pace::default() };
+        }
+    }
 }
 
 fn mixer_loop(

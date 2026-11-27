@@ -63,6 +63,8 @@ fn usage() {
          \x20 MULTICORDER_LANG=en|de             language of the interface\n\
          \x20 MULTICORDER_AUDIO=pulse|pipewire   how sound is captured and played\n\
          \x20 MULTICORDER_SYNC_SPEAKER=DEVICE    the output “Check Sync” clicks on\n\
+         \x20 MULTICORDER_RECORDINGS=FOLDER      record here and ask for no folder (scripts, trial runs)\n\
+         \x20 MULTICORDER_TIMING=1               print how evenly outputs and interface draw\n\
          \x20 MULTICORDER_H264_ENCODER=x264enc   use this encoder instead of the graphics card's\n\
          \x20 WGPU_BACKEND=vulkan|gl             graphics API",
         version = env!("CARGO_PKG_VERSION")

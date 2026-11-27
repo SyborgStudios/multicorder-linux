@@ -14,6 +14,10 @@ fn main() -> anyhow::Result<()> {
         Some("strong") => NoiseRemoval::Strong,
         _ => NoiseRemoval::Off,
     };
+    // Without a folder given, into the trial folder: nobody is asked here
+    if std::env::args().nth(3).is_none() {
+        println!("Ordner für Probeläufe: {}", mc_engine::locations::use_test_folder().display());
+    }
     let mut engine = Engine::new()?;
     let mut p = Project::new("Selbsttest Stimme");
     let pattern = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);
@@ -27,7 +31,7 @@ fn main() -> anyhow::Result<()> {
         v.low_cut = false;
     }
     p.node_mut(file).unwrap().settings.file_recorder.audio_tracks = AudioTracks::Separate;
-    // Optional third argument: the folder to record into (default: Videos/Multicorder)
+    // Optional third argument: the folder to record into (default: the trial folder)
     p.node_mut(file).unwrap().settings.file_recorder.folder = std::env::args().nth(3);
     p.connect(pattern, file, Media::Video).unwrap();
     p.connect(tone, file, Media::Audio).unwrap();
