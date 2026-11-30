@@ -2,10 +2,10 @@
 #
 #   tools/build-flatpak.sh        builds dist/multicorder.flatpak from this file
 #
-# Tried on one machine (Arch, Hyprland, Intel graphics), inside the sandbox: the selftest, and
-# the app recording, pausing, cutting and exporting test signals; microphones, the virtual camera
-# as a PipeWire node and the panel icon come up. Not tried there yet: the share dialog for
-# screens and windows, a camera's picture, guests, a livestream, the keyring.
+# Tried on one machine (Arch, Hyprland, Intel graphics), inside the sandbox – see
+# tools/flatpak-test.sh, which runs the installed bundle, and docs/verification.md. Not tried
+# there yet: a window through the share dialog, a camera's picture, guests, a livestream, the
+# keyring.
 #
 # The crates are fetched while building (build-args: --share=network). That keeps this file
 # short; Flathub does not allow it and would need the crates listed as sources

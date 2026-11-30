@@ -23,6 +23,10 @@ cargo clippy --workspace
   it untried: `tools/voices-test.sh` makes two cameras and two microphones out of test signals
   to see whom Smart Cut shows when somebody speaks, `tools/sync-test.sh` a silent output for
   the clicks of Check Sync.
+- What goes out is tried as it goes out. Inside the Flatpak's sandbox paths and permissions
+  differ from those of a program started from the build folder: `tools/flatpak-test.sh` runs
+  the installed bundle there. (Save As could not save a name typed without its ending in the
+  Flatpak, while every test outside it passed.)
 - Comments say why, not what. New ones in English.
 - The Mac app is the reference for how things behave. Where Linux has to differ, the README's
   "Things that work differently on Linux" says how.

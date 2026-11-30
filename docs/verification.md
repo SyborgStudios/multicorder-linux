@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-209 automated tests pass (`cargo test`): 112 of the project model (ported from the Mac's), 81 of
-the engine, 16 of the app. One engine test uploads pictures to the real graphics card and reads
+211 automated tests pass (`cargo test`): 112 of the project model (ported from the Mac's), 82 of
+the engine, 17 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 ### Recording
@@ -491,7 +491,8 @@ the selftest's report follows the desktop's language instead of always being Ger
 In a container of each, on the same machine – its kernel and its Intel graphics, but the
 distribution's own userland: Mesa, VA-API driver, GStreamer, compiler. The steps are the
 README's: `tools/install-deps.sh --run`, `cargo build --release`, `multicorder --selftest`,
-`tools/install.sh`, uninstall. All steps ran through on all six.
+`tools/install.sh`, uninstall. All steps ran through on all six. That was on 24 November, with
+version 0.1.0; it has not been repeated for the versions since.
 
 | | GStreamer, Rust | Build | Encoders the selftest used | Picture − sound |
 |---|---|---|---|---|
@@ -508,6 +509,36 @@ together. And its Vulkan driver (Mesa 22.3) is slow at handing pictures back: 14
 pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive, at +1 ms.
 
 ### Flatpak
+
+**The bundle of release 0.3.0** (30 November, built from the commit the release is tagged at),
+tried as somebody gets it who downloads the file:
+
+- Installed into a new, empty Flatpak installation (`FLATPAK_USER_DIR` pointing at an empty
+  folder, `flatpak install --user multicorder.flatpak`): the bundle adds Flathub by itself and
+  fetches the runtime, the graphics drivers, the VA-API driver for Intel and the codecs – 1.4 GB
+  on the disk, a minute or two on this line. Nothing else had to be installed or set up.
+- `tools/capture-sandbox.sh tools/flatpak-test.sh` runs that installation on the throwaway
+  desktop, inside the Flatpak's own sandbox and with a home folder of its own (56 checks, all
+  pass, two minutes):
+  - the selftest: the graphics card's encoder through the runtime's VA-API driver, 180 of 180
+    pictures, none dropped, picture and sound at +0 and +1 ms;
+  - a first recording of two files at once, Record pressed with no folder chosen: the desktop's
+    dialog is asked, the folder it answers with lies outside the sandbox and reaches the app
+    through the document portal; two 1080p films of 6.4 s with no picture dropped are where the
+    folder really is, the app shows the folder as `~/Shows and Takes` and not as the portal's
+    path, and after a restart it records there again without asking;
+  - a snapshot while recording, and one by the global shortcut pressed through the compositor
+    (the desktop lists all eight shortcuts of the sandboxed app): PNGs in 1080p next to the
+    films;
+  - Save As, Open, Import, and a dialog dismissed – the calls that ended the program up to
+    0.2.0. A name typed without its ending brings the dialog once more, with the ending in the
+    name it suggests (see "What testing changed");
+  - a screen through the share dialog: picked, and delivering pictures (182 in six seconds);
+  - the virtual camera and the virtual microphone, seen from outside the sandbox as a camera
+    and a microphone of the desktop, and gone with the app.
+
+  The dialogs are answered by the stand-in for the desktop's file chooser; the portal and the
+  document portal between it and the app are the real ones.
 
 On 27 November, with the bundle built from that day's code and installed: the selftest inside
 the sandbox (180 of 180 pictures, +1 ms); three 1080p files at once from the app with its
@@ -577,10 +608,11 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   PulseAudio protocol (the app then cannot tell whether somebody listens, and holds the
   pictures back whenever the microphone is offered), or with two Multicorders running.
 - **A folder chosen by hand in the Flatpak's dialog.** What was run: the dialog opening from
-  the installed Flatpak on the real desktop (see "File dialogs"), and a folder outside the
-  sandbox handed to the app the way the dialog does it – exported through the document portal
-  (`flatpak document-export`) – recorded and exported into, the files being where the folder
-  really is. The click in between was not made.
+  the installed Flatpak on the real desktop (see "File dialogs"), and – in
+  `tools/flatpak-test.sh` – the whole way from Record through the portal's file chooser and the
+  document portal to two films in a folder outside the sandbox, with a stand-in giving the
+  dialog's answer. A hand choosing the folder in the GTK dialog of a Flatpak, on the real
+  desktop, was not.
 - Dragging a file from a file manager onto the window: what the app does with dropped files is
   tried (the walk hands it one), the desktop's drag itself is not. (File dialogs used to be
   listed here as "need a hand", and with them a crash stayed unseen; see "File dialogs".) The file dialogs of
@@ -613,15 +645,37 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   none: no PipeWire, no portal, no window. Cameras, microphones, the share dialog, the interface
   itself were only ever seen on Arch. Nor was any of it tried on those distributions' own
   kernels, or with AMD or NVIDIA graphics.
-- **In the Flatpak:** the share dialog for screens and windows, a camera's picture, guests, a
-  livestream, stream keys in the keyring, global shortcuts, a compositing, and Check Sync itself
-  with its dark screens and clicks. The kernel module for the virtual camera cannot be set up
-  from inside a sandbox at all.
+- **In the Flatpak:** a window through the share dialog (a screen was), a camera's picture,
+  guests, a livestream, stream keys in the keyring, the global shortcuts other than Snapshot, a
+  compositing, Smart Cut by microphone, and Check Sync itself with its dark screens and clicks.
+  All of these were run outside the sandbox, from the build folder. The kernel module for the
+  virtual camera cannot be set up from inside a sandbox at all.
+- **The bundle on another machine.** The new, empty Flatpak installation it was installed into
+  was on the development machine: same kernel, same graphics card, same desktop. What the
+  runtime brings for AMD or NVIDIA graphics, and other desktops' portals, were not tried.
 
 ## What testing changed
 
 Found by running, not by reading:
 
+- **Save As did not save in the Flatpak when the name was typed without its ending** (30
+  November, found in the bundle of 0.3.0 before it went out). The desktop's dialog hands a
+  sandboxed app the one file that was named; the app added ".multicorder" and wrote a file next
+  to it. In one run that failed ("Could not save"), in another the document portal took the
+  file for a temporary one: the app said "Saved", and no file of that name was on the disk.
+  Every test of Save As had passed – outside the sandbox, where the ending can simply be added.
+  Now the dialog comes once more, suggesting the name with its ending; `tools/flatpak-test.sh`
+  types the name without it and looks at what is on the disk, hidden files included.
+- **The Flatpak had no test that a machine could run**, only what was tried by hand on the day
+  of a release. Starting the installed app with a home folder of its own on the throwaway
+  desktop took two things: the Flatpak installation has to stay the real one while the data
+  folder moves, and the desktop's runtime directory has to be the same path inside the sandbox
+  as outside – the portal hands out paths below it. On a real desktop both are
+  `/run/user/<uid>`; the throwaway desktop's is elsewhere, and the first runs "chose" folders
+  the app could not find.
+- **An interrupted Flatpak build leaves a folder behind that stops the next one**
+  (`state/rofiles/rofiles-…` in the build's cache, "fusermount3: failed to access mountpoint").
+  Removing the empty folder is all it takes.
 - **Giving a camera its microphone opened the camera anew** (30 November). The engine starts a
   source again when its settings change, and compares the camera's settings as a whole – which
   now include whose microphone belongs to the person in the picture. Linking a microphone in the

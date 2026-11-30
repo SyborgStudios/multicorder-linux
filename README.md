@@ -112,12 +112,15 @@ Build it yourself with `tools/build-flatpak.sh` (needs `flatpak` and `flatpak-bu
 `dist/multicorder.flatpak`).
 
 It runs in Flatpak's sandbox on the freedesktop runtime, which brings GStreamer, x264 and the
-graphics card's encoder with it – nothing else to install. Tried inside the sandbox so far, on
-one machine: the selftest, and recording, pausing, cutting and exporting test signals;
-microphones, the virtual camera as a PipeWire node and the panel icon come up. Not tried there
-yet: the share dialog for screens and windows, a camera's picture, guests, a livestream, the
-keyring. The virtual camera for programs that do not use PipeWire (the v4l2loopback kernel
-module) cannot be set up from inside a sandbox.
+graphics card's encoder with it – nothing else to install: on a machine that never had the
+runtime, installing the bundle fetches it from Flathub. Tried inside the sandbox, on one
+machine (`tools/flatpak-test.sh` does most of it again for every release): the selftest;
+recording two files at once into a folder chosen in the desktop's dialog, pausing, cutting and
+exporting test signals; snapshots; Save As, Open and Import; a screen through the share dialog;
+the virtual camera and microphone as PipeWire nodes; microphones and the panel icon come up.
+Not tried there yet: a window through the share dialog, a camera's picture, guests, a
+livestream, the keyring. The virtual camera for programs that do not use PipeWire (the
+v4l2loopback kernel module) cannot be set up from inside a sandbox.
 
 ### With an AI coding agent
 
@@ -362,6 +365,19 @@ more quietly, checked down to the colour of the recorded and of the exported pic
 ```sh
 tools/capture-sandbox.sh tools/live-panel-test.sh
 tools/capture-sandbox.sh tools/voices-test.sh
+```
+
+The Flatpak is tried there too, as it is installed: inside its own sandbox, where paths and
+permissions are not those of a program started from the build folder, and with a home folder of
+its own, so that your projects and settings are neither read nor written (it may run while your
+Multicorder is open). The selftest; a first recording of two files at once into a folder that
+is asked for and lies outside the sandbox; snapshots, also by the global shortcut; Save As, Open
+and Import; a screen through the share dialog; the virtual camera and microphone seen from
+outside (needs the bundle installed, `ffprobe`, `pw-cli` and `pactl`):
+
+```sh
+flatpak install --user dist/multicorder.flatpak
+tools/capture-sandbox.sh tools/flatpak-test.sh
 ```
 
 "Check Sync" runs there too, without a camera, a microphone or a sound in the room: the app's
