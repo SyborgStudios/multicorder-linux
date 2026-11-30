@@ -147,6 +147,9 @@ esac
 EOF
     chmod +x "$SANDBOX/picker"
 
+    # Programs installed as Flatpaks are not data: the installation stays the real one while the
+    # data folder moves (tools/flatpak-test.sh runs the installed app in here).
+    export FLATPAK_USER_DIR=${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}
     export XDG_RUNTIME_DIR=$SANDBOX/rt XDG_CONFIG_HOME=$SANDBOX/config XDG_DATA_HOME=$SANDBOX/data
     export XDG_STATE_HOME=$SANDBOX/state XDG_CACHE_HOME=$SANDBOX/cache XDG_VIDEOS_DIR=$SANDBOX/videos
     export MULTICORDER_RECORDINGS=$SANDBOX/videos

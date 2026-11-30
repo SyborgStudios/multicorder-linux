@@ -12,7 +12,7 @@ use mc_engine::file_sink::RecordingResult;
 use mc_model::i18n::tr;
 use mc_model::{Project, Uuid};
 use parking_lot::Mutex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -131,6 +131,17 @@ fn autosave_path() -> PathBuf {
 /// Wo die Arbeitskopie zuletzt geöffnet oder gesichert wurde (für Strg+S nach einem Neustart).
 fn file_path_store() -> PathBuf {
     app_data().join("Projects").join("Current.path")
+}
+
+/// The file of a project saved under a name chosen in "Save As …": a name typed without its
+/// ending still gets a project file.
+fn project_file_named(chosen: &Path) -> PathBuf {
+    if chosen.extension().is_some_and(|e| e == "multicorder") {
+        return chosen.to_path_buf();
+    }
+    let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+    name.push(".multicorder");
+    chosen.with_file_name(name)
 }
 
 impl App {
@@ -923,29 +934,52 @@ impl App {
     }
 
     pub(crate) fn save_dialog(&mut self) {
+        let name = if self.project.name.trim().is_empty() { tr("Unbenanntes Projekt", "Untitled Project").to_string() } else { self.project.name.clone() };
+        self.ask_where_to_save(&name);
+    }
+
+    fn ask_where_to_save(&mut self, name: &str) {
         use crate::dialogs::{Purpose, Request};
-        let name = if self.project.name.trim().is_empty() { tr("Unbenanntes Projekt", "Untitled Project") } else { &self.project.name };
         self.ask(Purpose::SaveProject, Request::save(format!("{name}.multicorder")).title(tr("Projekt sichern", "Save the Project")).filter("Multicorder", &["multicorder"]));
     }
 
     /// Save the project into a file of this name (the answer of "Save As …"); the project takes
     /// the file's name.
-    pub(crate) fn save_project_as(&mut self, mut path: PathBuf) {
-        // (a name typed without its ending still gets a project file)
-        if path.extension().is_none_or(|e| e != "multicorder") {
-            let mut name = path.file_name().unwrap_or_default().to_os_string();
-            name.push(".multicorder");
-            path.set_file_name(name);
+    pub(crate) fn save_project_as(&mut self, chosen: PathBuf) {
+        let path = project_file_named(&chosen);
+        // A sandboxed app (Flatpak) is handed the one file that was named in the dialog. A file
+        // next to it, with the ending added, cannot be kept: the portal takes it for a temporary
+        // file, and it is gone with the portal – or cannot be written at all. So the dialog
+        // comes once more, this time suggesting the name with its ending.
+        if path != chosen && mc_engine::locations::from_document_portal(&chosen) {
+            let typed = chosen.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if self.script.is_some() {
+                println!("saved: NOT yet, asking again for “{typed}.multicorder”");
+            }
+            self.toast(tr("Der Name braucht die Endung „.multicorder“ – sie steht jetzt dabei.", "The name needs the ending “.multicorder” – it has been added."));
+            self.ask_where_to_save(&typed);
+            return;
         }
-        self.project.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        // (the name is part of what is written; a project that could not be saved keeps its own)
+        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let before = std::mem::replace(&mut self.project.name, name);
         self.project.canvas_offset = [self.canvas.offset.x as f64, self.canvas.offset.y as f64];
         self.project.canvas_zoom = self.canvas.zoom as f64;
         match std::fs::write(&path, self.project.to_json()) {
             Ok(()) => {
+                if self.script.is_some() {
+                    println!("saved: {}", path.display());
+                }
                 self.toast(format!("{} „{}“", tr("Gesichert:", "Saved:"), path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
                 self.set_file_path(Some(path));
             }
-            Err(e) => self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save"))),
+            Err(e) => {
+                if self.script.is_some() {
+                    println!("saved: NOT, {e}");
+                }
+                self.project.name = before;
+                self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save")));
+            }
         }
         self.changed();
     }
@@ -1229,5 +1263,20 @@ impl App {
                 crate::tray::TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_file_named;
+    use std::path::Path;
+
+    #[test]
+    fn a_project_saved_under_a_name_without_ending_gets_the_ending() {
+        assert_eq!(project_file_named(Path::new("/shows/My Show")), Path::new("/shows/My Show.multicorder"));
+        assert_eq!(project_file_named(Path::new("/shows/My Show.multicorder")), Path::new("/shows/My Show.multicorder"));
+        // a dot in the name is not an ending
+        assert_eq!(project_file_named(Path::new("/shows/Show 1.5")), Path::new("/shows/Show 1.5.multicorder"));
+        assert_eq!(project_file_named(Path::new("/shows/Show 1.5.multicorder")), Path::new("/shows/Show 1.5.multicorder"));
     }
 }

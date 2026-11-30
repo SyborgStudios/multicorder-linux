@@ -827,6 +827,9 @@ impl App {
                 println!("status: virtual microphone {:?}, pictures held back {:.0} ms", self.engine.virtual_microphone(), self.engine.virtual_camera_delay() * 1000.0);
                 println!("status: recording {}, paused {}, time {:?}", self.engine.is_recording(), self.engine.is_paused(), self.engine.recording_time());
                 println!("status: recordings folder {:?}, the project's {:?}", mc_engine::locations::default_folder(), crate::export_view::project_folder(self));
+                if let Some(folder) = mc_engine::locations::default_folder() {
+                    println!("status: the recordings folder is shown as {:?}", mc_engine::locations::display_path(&folder));
+                }
                 println!("status: project “{}” in {:?}, export goes to {:?}, a dialog is open: {}", self.project.name, self.file_path, self.editor.export.destination, self.dialogs.is_open());
                 for clip in &self.project.edit.clips {
                     if let mc_model::edit::ClipContent::Logo(logo) = &clip.content {

@@ -110,6 +110,19 @@ pub fn display_path(folder: &Path) -> String {
     }
 }
 
+/// Whether a path reaches the app through the document portal: a sandboxed app (Flatpak) is
+/// handed the one file or folder that was chosen in the desktop's dialog that way. Inside a
+/// folder everything can be written; next to a file nothing can be kept – what is written
+/// there under another name is a temporary file of the portal's, if it can be written at all.
+pub fn from_document_portal(path: &Path) -> bool {
+    std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|runtime| below_documents(Path::new(&runtime), path))
+}
+
+/// `<runtime>/doc/<id>/<name>…`
+fn below_documents(runtime: &Path, path: &Path) -> bool {
+    path.strip_prefix(runtime.join("doc")).is_ok_and(|below| below.components().count() >= 2)
+}
+
 /// Where a path below the document portal's folder (`<runtime>/doc/<id>/<name>/…`) really is:
 /// the portal notes the origin of what it exports in an attribute of the exported file or folder.
 /// `None`: not such a path, or a portal too old to say.
@@ -235,6 +248,17 @@ mod tests {
             assert_eq!(json["somethingElse"], 7);
             assert_eq!(json[KEY], folder.to_string_lossy().as_ref());
         });
+    }
+
+    #[test]
+    fn what_comes_through_the_document_portal_is_told_apart() {
+        let runtime = Path::new("/run/user/1000");
+        assert!(below_documents(runtime, Path::new("/run/user/1000/doc/a1b2c3/My Show")));
+        assert!(below_documents(runtime, Path::new("/run/user/1000/doc/a1b2c3/Takes/Show/File 1.mp4")));
+        assert!(!below_documents(runtime, Path::new("/home/somebody/doc/a1b2c3/My Show")));
+        assert!(!below_documents(runtime, Path::new("/run/user/1000/doc")));
+        assert!(!below_documents(runtime, Path::new("/run/user/1000/doc/a1b2c3")));
+        assert!(!below_documents(runtime, Path::new("/run/user/1001/doc/a1b2c3/My Show")));
     }
 
     #[test]
