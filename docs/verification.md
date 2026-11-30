@@ -1,6 +1,6 @@
 # What was checked on Linux, and how
 
-State of 27 November 2026. Every line under "Checked" was run on the machine below and measured
+State of 30 November 2026. Every line under "Checked" was run on the machine below and measured
 or looked at; nothing is listed there because it compiles. What could not be run is at the end.
 
 **Machine:** Intel Core i3-8100T (4 cores), UHD Graphics 630, Logitech C270 webcam, RØDE NT1 5th
@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-195 automated tests pass (`cargo test`): 104 of the project model (ported from the Mac's), 77 of
-the engine, 14 of the app. One engine test uploads pictures to the real graphics card and reads
+209 automated tests pass (`cargo test`): 112 of the project model (ported from the Mac's), 81 of
+the engine, 16 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 ### Recording
@@ -35,6 +35,11 @@ them back (Vulkan and OpenGL).
 
 The format run (`formats`) fails by itself when a flash is more than 12 ms from its beep or when
 one is missing. All 13 of its cases pass, each at +1 ms (720p60: −7 ms).
+
+(30 November, after the day's changes, which do not touch recording: the first full run had
+one case fail – the file showing two other files, the case that is sensitive to what else the
+machine does; its figures were not kept. Run alone three times it passed each time at +1…+2 ms
+with every flash there, and a second full run passed all 13.)
 
 ### Several files at once
 
@@ -93,6 +98,74 @@ and output happen to tick at the same moment. That was so before (it shows in ol
   lowers a tone by 11.6 dB, "strong" silences it.
 - Background effect: segmentation runs at the camera's rate (24 fps in room light), blur and
   replacement both produce pictures.
+
+### Snapshots, the mirrored preview, the eye (30 November)
+
+`tools/live-panel-test.sh` does on the throwaway desktop what a hand would do, 55 checks, all
+pass:
+
+- **Snapshots.** The camera button of the live panel saves `<output> <date time>.png` into the
+  project's folder inside the recordings folder: a PNG of 1920 × 1080 with the test picture's
+  grey bar on the left and its blue one on the right. Recording › Take Snapshot and Ctrl+Alt+S do
+  the same (and Ctrl+Alt+S is not taken for Ctrl+S: no project is saved, no dialog opens). Two in
+  the same second get names of their own (" (2)"). One taken while recording lands next to the
+  take, and the take is whole (0 pictures dropped). With no recordings folder chosen the button
+  asks for it and takes the snapshot once the dialog is answered; the dialog dismissed, nothing
+  is written and no folder is taken. An output with a folder of its own gets its snapshots
+  there. An output with no picture connected has a button that does nothing.
+- **Global shortcuts**, for the first time pressed by a machine: with the launcher entry in the
+  throwaway desktop's data folder, its compositor lists all eight
+  (`record-stop`, `pause`, `snapshot`, `layout-1` … `layout-5`); triggered through the
+  compositor, `snapshot` saves a picture before and during a recording, `record-stop` starts
+  and stops it, `pause` pauses and resumes.
+- **A virtual camera is previewed mirrored**: in the live panel the test picture's blue bar is
+  on the left; the snapshot of the same output – what the meeting gets – has it on the right.
+  The button next to the output's tabs switches it off and on, and the choice comes back with
+  the project. The Mini Control shows the picture unmirrored, as on the Mac.
+- **Selecting and dragging follow the mirrored picture**: with two pictures side by side, a
+  click on the right half selects the one that is the left half of the program; dragged 100
+  points to the left on the screen it moves right in the program by 0.10 of its width (and with
+  the mirror off the same click and drag select and move the other one, the other way). A
+  corner dragged inwards takes its edge along while the opposite edge stays (frame 0.102, 0.204,
+  0.398 × 0.796 from 0, 0, 0.5 × 1).
+- **The eye**: a selected picture is hidden by it, stays selected with its settings in view,
+  and the same button shows it again in the same place.
+- **Whose microphone is whose**: chosen from the menu in the live panel's Smart Cut section and
+  from the one in the camera's inspector, taken away again; the node then reads
+  "Microphone: …". The two templates that follow whoever speaks are chosen from the live
+  panel's menu and are saved with the project.
+
+Looked at as pictures, in English and in German: the states of all of this, the notice "Snapshot saved · Show in
+File Manager" on the program picture (on a small picture the link alone), the Recording menu,
+the list of shortcuts, the Smart Cut sheet of the edit with its two groups of templates (a row
+shorter for the templates that follow who speaks), the rows of cameras and microphones in the
+live panel with the hint to link them, and the Mini Control: its whole transport row – five
+buttons and the time – fits the window on Linux with room to spare, so the Mac's widening of
+it had nothing to fix here.
+
+### Smart Cut by microphone (30 November)
+
+`tools/voices-test.sh` makes two people out of test signals: two cameras that show plain red
+and plain blue (PipeWire video nodes the app lists as cameras), and two microphones (the
+monitors of two silent sinks). When "Ben speaks", a tone goes into his microphone and, 12 dB
+more quietly, into Anna's – as her microphone would hear him across a table. Four seconds of
+silence, Ben for six, Anna for six, silence. 24 checks, all pass; in every run both cameras are
+seen to keep delivering pictures (their counts rise from status to status):
+
+| | Result |
+|---|---|
+| Levels the app measures while Ben speaks | his microphone −13 dB, Anna's −26 dB; both count as speaking |
+| The voice taken to lead, looked at 2, 8, 14 and 18 s into the take | nobody, Ben's microphone, Anna's microphone, nobody |
+| "Only Whoever Speaks", live | the program shows Anna, Ben, Anna, and stays with Anna in the silence |
+| The recorded file at those moments | **red, blue, red, red** (Anna's camera is the red one); 0 pictures dropped |
+| The take's log | Ben leads from about 5 s to 11 s, Anna to about 17 s; each camera with its microphone |
+| "Smart Cut …" in the edit on two files, each camera in its own, both with both microphones | three scenes: Anna alone from 0 s, Ben alone from about 5 s, Anna alone from about 11 s |
+| The exported film at those moments | **red, blue, red, red** |
+| The same conversation with the cameras not given their microphones | nobody leads; the picture stays with the first camera throughout (red, red, red, red), as before |
+| A camera's microphone taken away, changed and given back while it runs | the camera delivers on: 45, 109, 147, 211 pictures at 2, 4, 5 and 7 s. (The first build of this opened the camera anew each time – 108 pictures, then 1 – see "What testing changed".) |
+
+The stand-ins are removed at the end; the default input and output of the desktop were the same
+before and after.
 
 ### Check Sync
 
@@ -270,13 +343,16 @@ for 38 s then: 1143 pictures in each of the two files, 30.0 a second.)
 
 `tools/tour-test.sh` goes over the interface with the pointer to find whatever else might end
 the program – judged only by this: the app does every step, ends by itself, and no thread
-leaves last words in the crash log. 20 runs of the app, 69 checks, all pass:
+leaves last words in the crash log. 22 runs of the app, 78 checks, all pass:
 every kind of node added, each with its inspector drawn; every entry of the View, Help,
 Window, Recording, File and Edit menus, the five templates with the real camera and
 microphones among them; the toolbar's buttons, Record, Pause and Stop, the three modes, the
 live panel's arrangements, zoom, mute and solo; a take thrown away and one restarted; the
 banner after a take with "Cut Now"; the edit's tools, tabs and transport; Smart Cut with a
-rough cut made; the export sheet. The keyboard as well, keys handed to the window as if
+rough cut made, once more with "Only Whoever Speaks" chosen from the sheet's menu; the export
+sheet; Recording › Take Snapshot, the camera and mirror buttons of the live panel and of the
+picture across the whole window, the Smart Cut menu of the live panel and the microphone menu
+of a camera. The keyboard as well, keys handed to the window as if
 pressed: the shortcuts of the recording view, the question "Throw this take away?" answered
 with each of its three buttons, and every key of the edit (play, step, jump, mark, trim,
 blade, zoom, select all, split, duplicate, copy, paste, cut, undo, redo, transition, link,
@@ -330,8 +406,9 @@ Driven by its script mode (`--script`), with a picture of the window at every st
 - Idle time is tracked (also while that lock is held).
 - Keyring: a secret is stored, read back by a separate process and by `secret-tool`, replaced
   and deleted.
-- Global shortcuts: with the desktop entry installed, the compositor lists all seven, and
-  triggering `record-stop` through it starts and stops a recording.
+- Global shortcuts: with the desktop entry installed, the compositor lists them, and
+  triggering `record-stop` through it starts and stops a recording. (Since 30 November this is
+  run by `tools/live-panel-test.sh` on the throwaway desktop, with all eight – see "Snapshots".)
 - Under X11 (XWayland) the app starts and records. With OpenGL forced, it switches to XWayland
   and works there. (Again on 27 November, with pictures now read back on the files' threads:
   the selftest with OpenGL writes 180 of 180 pictures at +1 ms; the app under X11 draws its 30
@@ -516,6 +593,18 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
 - A livestream or the virtual camera chosen from "Send To" in the app: the menu was opened and
   "File Output" chosen; the other two were tried through the engine only.
 - Smart Cut's guess at the window in use, with real windows (its logic has unit tests).
+- **Smart Cut by microphone with people in a room**: real voices, real microphones a metre
+  apart, a room that echoes. What was run are steady tones through stand-in microphones, 12 dB
+  apart; whether 6 dB and half a second of smoothing suit two people at one table is the Mac's
+  judgement, taken over as it is. Nor with more than two people, or a guest among them.
+- **The camera button of the floating program window and of full screen**, pressed: a script's
+  clicks only reach the main window. It is the same button as the live panel's, and what it
+  draws there – the notice at the top of the picture – was looked at in a picture of the
+  desktop. The flash itself lasts a third of a second and was not caught in a picture.
+- "Show in File Manager" in the snapshot's notice, clicked (it asks the desktop's file manager,
+  as the banner after a take does).
+- The eye in the edit's scene inspector, clicked there: it is the same control as in the live
+  panel, where it was.
 - Devices being unplugged and plugged back in.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
   NVIDIA).
@@ -532,6 +621,27 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
 ## What testing changed
 
 Found by running, not by reading:
+
+- **Giving a camera its microphone opened the camera anew** (30 November). The engine starts a
+  source again when its settings change, and compares the camera's settings as a whole – which
+  now include whose microphone belongs to the person in the picture. Linking a microphone in the
+  middle of a conversation would have made that camera's picture stop and come back. Seen in the
+  rig as a count of pictures that fell from 108 to 1; the link is left out of the comparison
+  now, with a unit test and a check in `tools/voices-test.sh`. (The same comparison exists in
+  the Windows port, for when it gets this feature.)
+- **The same rig had been passing on frozen pictures.** Its stand-in cameras were started inside
+  a subshell, the script lost track of them, and every later run of the app found two cameras of
+  each name and opened the stale one, which delivers a dozen pictures and stops. Plain red stays
+  plain red, so the colours still came out right. Now each run gets cameras of its own, and each
+  run is checked for cameras that keep delivering. A check that cannot tell a still from a
+  moving picture needs a second one that can.
+- **A corner taken hold of a few points off its middle moved the picture instead of resizing
+  it**, when pulled quickly: what was being dragged was decided where the pointer was when the
+  drag was noticed, not where it was pressed. Older than the mirrored preview; found by its
+  drag test, fixed, with a check of its own.
+- The live panel's five arrangement buttons were 12 points wider than their column in a narrow
+  window, and everything laid out against the right edge after them – the new rows of cameras
+  and microphones – ran past it. The buttons share the column's width now.
 
 - A dialog closed by its window – the close button, or the desktop's shortcut for closing
   windows – was taken for a desktop without dialogs: the app said so, set

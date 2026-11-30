@@ -10,7 +10,7 @@ use mc_model::i18n::tr;
 
 impl App {
     /// Ausgabe, die Mini-Steuerung und Kürzel steuern: die im Live-Bereich gewählte, sonst die erste.
-    fn controlled_output(&self) -> Option<mc_model::Uuid> {
+    pub(crate) fn controlled_output(&self) -> Option<mc_model::Uuid> {
         self.live
             .output
             .filter(|o| self.project.node(*o).is_some())
@@ -42,6 +42,7 @@ impl App {
                     }
                 }
                 HotKey::Layout(i) => self.apply_layout(i),
+                HotKey::Snapshot => self.take_snapshot(None),
             }
         }
         // Strg+Z: „Neu anordnen“ rückgängig (wie am Mac der einzige Rückgängig-Schritt der Fläche)
@@ -140,6 +141,7 @@ impl App {
                     &[
                         ("Strg+Alt+R", tr("Take neu starten", "Restart the take")),
                         ("Strg+Alt+.", tr("Take verwerfen", "Discard the take")),
+                        ("Strg+Alt+S", tr("Snapshot des Programmbilds", "Snapshot of the program picture")),
                         ("Strg+S", tr("Projekt sichern", "Save Project")),
                         ("Strg+E", tr("Exportieren", "Export")),
                     ],
@@ -149,6 +151,7 @@ impl App {
                     &[
                         ("Strg+Alt+Umschalt+R", tr("Aufnehmen / Stopp", "Record / Stop")),
                         ("Strg+Alt+Umschalt+P", tr("Pause", "Pause")),
+                        ("Strg+Alt+Umschalt+S", tr("Snapshot", "Snapshot")),
                         ("Strg+Alt+Umschalt+1–5", tr("Anordnung", "Layout")),
                     ],
                 ),

@@ -90,6 +90,12 @@ impl Node {
         (-delay_ms / 1000.0).max(0.0)
     }
 
+    /// Whether the live panel shows this output's picture mirrored, like the self view in a
+    /// meeting (only the preview: what the camera sends stays the right way round).
+    pub fn is_preview_mirrored(&self) -> bool {
+        self.kind == NodeKind::VirtualCamera && self.settings.virtual_camera.mirror_preview
+    }
+
     /// Bildgröße einer Ausgabe (Pixel).
     pub fn output_size(&self) -> (u32, u32) {
         match self.kind {
@@ -256,6 +262,47 @@ impl Project {
     pub fn shows_content(&self, id: Uuid) -> bool {
         let Some(kind) = self.kind(self.picture_source(id)) else { return false };
         kind.has_program() || matches!(kind, NodeKind::Screen | NodeKind::Window | NodeKind::GuestScreen)
+    }
+
+    /// The sound that tells whether the person in a picture speaks: a guest's own, or the
+    /// microphone linked to a camera (`CameraSettings::voice`). `None`: not known.
+    pub fn voice(&self, picture: Uuid) -> Option<Uuid> {
+        let source = self.picture_source(picture);
+        let node = self.node(source)?;
+        match node.kind {
+            NodeKind::Guest => Some(source),
+            NodeKind::Camera => node.settings.camera.voice.filter(|v| self.kind(*v) == Some(NodeKind::Microphone)),
+            _ => None,
+        }
+    }
+
+    /// What a camera's voice can be: the project's microphones.
+    pub fn voice_candidates(&self) -> Vec<&Node> {
+        self.nodes.iter().filter(|n| n.kind == NodeKind::Microphone).collect()
+    }
+
+    /// Nodes upstream of `id` (all media), nearest first.
+    pub fn upstream_nodes(&self, id: Uuid) -> Vec<Uuid> {
+        let mut result = Vec::new();
+        let mut queue = std::collections::VecDeque::from([id]);
+        let mut visited = std::collections::HashSet::from([id]);
+        while let Some(current) = queue.pop_front() {
+            for c in self.connections.iter().filter(|c| c.to == current) {
+                if visited.insert(c.from) {
+                    result.push(c.from);
+                    queue.push_back(c.from);
+                }
+            }
+        }
+        result
+    }
+
+    /// Sources whose sound an audio input carries (itself, or what feeds the effects in between).
+    pub fn sound_origins(&self, id: Uuid) -> std::collections::HashSet<Uuid> {
+        std::iter::once(id)
+            .chain(self.upstream_nodes(id))
+            .filter(|origin| self.kind(*origin).is_some_and(|k| k.is_source() && k.produces(Media::Audio)))
+            .collect()
     }
 
     /// Switched-off sources whose picture or sound would reach `id` – directly or through effects

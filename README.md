@@ -31,7 +31,9 @@ Free software under the GNU General Public License, version 3 or later – see [
   - *Virtual camera:* the program picture as a camera in other apps – and its sound as a
     microphone, *Multicorder Microphone*, for the meeting app that takes the camera. While a
     program listens to the microphone, the camera holds its pictures back until their sound is
-    there, so both arrive together.
+    there, so both arrive together. The live panel shows a virtual camera's picture mirrored,
+    like your own picture in Meet, Zoom or Teams; the meeting gets it the right way round. A
+    button next to the output's tabs turns that off and on.
 - **Compositing:** a node that arranges pictures and mixes sound like an output, but writes
   nothing itself – combine once, use several times. Right-click it (or use the inspector) to
   send it to a recording, a livestream or the virtual camera; "Add Recording" in its footer does
@@ -39,7 +41,12 @@ Free software under the GNU General Public License, version 3 or later – see [
 - **Live panel:** program monitor in which layers are moved and scaled directly; arrangements
   (full screen, side by side, picture in picture, grid, presentation) with animated changes;
   saved scenes; crop, corners, spacing, background. Fill or fit per picture – windows keep their
-  shape and follow when they are resized.
+  shape and follow when they are resized. The eye hides a picture and brings it back where it
+  was.
+- **Snapshots:** the camera button in the live panel and in the program window, *Recording › Take
+  Snapshot* (Ctrl+Alt+S) and Ctrl+Alt+Shift+S from any app save the program picture as a PNG
+  next to the recordings – `<output> <date time>.png` in the project's folder, or in the
+  output's own – while recording, too.
 - **Mixer:** fader, mute, solo, pan and levels per input, master, monitoring on headphones.
 - **Check Sync:** optional, never needed to record – in the Recording menu and in the inspector
   of a camera or microphone. Your screens turn dark and flash white six times while the
@@ -56,8 +63,16 @@ Free software under the GNU General Public License, version 3 or later – see [
   the guest's tab of the live panel or the node's right-click menu) makes a compositing of what
   the guest sees and hears plus the guest – a conversation to arrange, cut by who speaks, and
   record or stream – and leaves what goes back to the guest as it is.
-- **Smart Cut:** outputs arrange themselves by who speaks and which window is being worked in;
-  the same is logged while recording and turned into a rough cut in the editor.
+- **Smart Cut:** outputs arrange themselves by which window is being worked in and by who
+  speaks; the same is logged while recording and turned into a rough cut in the editor. Two
+  templates follow the conversation instead of the window: *Only Whoever Speaks* and *Whoever
+  Speaks Big, Everyone Else Small*. For several people in one room, give each camera the
+  microphone of the person in it (in the camera's inspector, or for all cameras of an output in
+  the live panel's Smart Cut section, with a level meter per microphone): every microphone hears
+  the others too, so Multicorder follows the voice that leads – smoothed levels, and another
+  voice only takes over when it is 6 dB louder. Cameras without a microphone of their own behave
+  as before, guests speak by their own sound. The rough cut in the editor cuts by speaker when
+  each camera was recorded into a file of its own.
 - **Editor:** takes land on a timeline with video and audio tracks, scenes, transitions, titles
   and effects; captions from speech (whisper.cpp, on this machine); undo for everything.
 - **Export:** H.264 or HEVC in 720p to 4K, or sound only as AAC or WAV, with loudness
@@ -217,11 +232,11 @@ as `xdg-desktop-portal-gtk` or `-kde`): Multicorder then says so, and recordings
 
 **Global shortcuts** go through the desktop's GlobalShortcuts portal, which only serves installed
 programs: the desktop entry has to be there (`tools/install.sh`). KDE and GNOME then ask you to
-confirm the keys (Ctrl+Alt+Shift+R record/stop, +P pause, +1–5 arrangement). Hyprland wants them
+confirm the keys (Ctrl+Alt+Shift+R record/stop, +P pause, +S snapshot, +1–5 arrangement). Hyprland wants them
 bound in its configuration to the names `hyprctl globalshortcuts` lists:
 
 ```
-com.syborgstudios.multicorder:record-stop   :pause   :layout-1 … :layout-5
+com.syborgstudios.multicorder:record-stop   :pause   :snapshot   :layout-1 … :layout-5
 ```
 
 with its `global` dispatcher – `bind = CTRL ALT SHIFT, R, global, com.syborgstudios.multicorder:record-stop`
@@ -335,6 +350,18 @@ the toolbar, the edit's tools – that asks only whether the program survives it
 
 ```sh
 tools/capture-sandbox.sh tools/tour-test.sh
+```
+
+What the live panel does with the pointer and the keyboard – snapshots, the mirrored preview of
+a virtual camera, the eye, the microphone of a camera, the global shortcuts pressed through the
+compositor – and who Smart Cut shows when somebody speaks: two stand-in cameras showing red and
+blue, two stand-in microphones with a tone for a voice that the other microphone hears 12 dB
+more quietly, checked down to the colour of the recorded and of the exported picture (needs
+`pactl`, `gst-launch-1.0` and `ffmpeg`; nothing is heard):
+
+```sh
+tools/capture-sandbox.sh tools/live-panel-test.sh
+tools/capture-sandbox.sh tools/voices-test.sh
 ```
 
 "Check Sync" runs there too, without a camera, a microphone or a sound in the room: the app's

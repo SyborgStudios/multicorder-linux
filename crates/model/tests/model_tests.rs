@@ -5,7 +5,7 @@ use mc_model::canvas::{self, node_height, port_y, NODE_WIDTH};
 use mc_model::composition::{arrange, LayoutPreset, LayoutStyle, PipCorner, Rect, LANDSCAPE, PORTRAIT};
 use mc_model::settings::{AudioCodec, Container, FileRecorderSettings, NodeSettings, Orientation, OverlayPosition, TextStyle, VideoCodec};
 use mc_model::templates::{build, Devices, Template};
-use mc_model::{ConnectError, LayerPlacement, Media, NodeKind, Project, Uuid};
+use mc_model::{CompositionModel, ConnectError, LayerPlacement, Media, NodeKind, Project, Uuid};
 use std::collections::HashMap;
 
 fn ids(n: usize) -> Vec<Uuid> {
@@ -800,4 +800,70 @@ fn a_camera_output_offers_its_microphone_unless_switched_off() {
     // switched off, it stays off in the saved project
     p.node_mut(camera).unwrap().settings.virtual_camera.microphone_off = true;
     assert!(Project::from_json(&p.to_json()).unwrap().node(camera).unwrap().settings.virtual_camera.microphone_off);
+}
+
+// ---- Round of 28 November 2026 (Mac: cb7cbd3, cfd5e38)
+
+#[test]
+fn the_eye_that_hides_a_picture_also_shows_it_again() {
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut c = CompositionModel::default();
+    c.sync_sources(&[a, b]);
+    c.apply(LayoutPreset::SideBySide, None, false);
+    let before = c.layer(b).unwrap().clone();
+    let token = c.animation_token;
+    c.set_visible(b, false);
+    assert!(!c.layer(b).unwrap().is_visible);
+    assert_eq!(c.visible_layers().len(), 1);
+    assert_eq!(c.preset, None, "arranged by hand now");
+    assert!(c.animation_token > token, "the change is animated");
+    // … and back, where it was
+    c.set_visible(b, true);
+    let after = c.layer(b).unwrap();
+    assert!(after.is_visible);
+    assert_eq!(after.frame, before.frame);
+    assert_eq!(after.crop, before.crop);
+    assert_eq!(c.visible_layers().len(), 2);
+    // `hide` is the same thing as before
+    c.hide(a);
+    assert!(!c.layer(a).unwrap().is_visible);
+}
+
+#[test]
+fn a_virtual_camera_is_previewed_mirrored_unless_switched_off() {
+    use mc_model::settings::VirtualCameraSettings;
+    assert!(VirtualCameraSettings::default().mirror_preview);
+    // A project from before the setting existed: mirrored
+    let old: VirtualCameraSettings = serde_json::from_str(r#"{"onlyWhileRecording": true}"#).unwrap();
+    assert!(old.mirror_preview && old.only_while_recording);
+    // Switched off: saved and read under the Mac's name
+    let off = VirtualCameraSettings { mirror_preview: false, ..Default::default() };
+    let json = serde_json::to_string(&off).unwrap();
+    assert!(json.contains("\"mirrorPreview\":false"), "{json}");
+    assert_eq!(serde_json::from_str::<VirtualCameraSettings>(&json).unwrap(), off);
+    // An unreadable value does not switch it off
+    let odd: VirtualCameraSettings = serde_json::from_str(r#"{"mirrorPreview": "maybe"}"#).unwrap();
+    assert!(odd.mirror_preview);
+
+    let mut p = Project::new("t");
+    let camera = p.add_node(NodeKind::VirtualCamera, None, [0.0, 0.0]);
+    let file = p.add_node(NodeKind::FileRecorder, None, [0.0, 0.0]);
+    assert!(p.node(camera).unwrap().is_preview_mirrored());
+    assert!(!p.node(file).unwrap().is_preview_mirrored(), "only a virtual camera's preview");
+    p.node_mut(camera).unwrap().settings.virtual_camera.mirror_preview = false;
+    assert!(!p.node(camera).unwrap().is_preview_mirrored());
+    let loaded = Project::from_json(&p.to_json()).unwrap();
+    assert!(!loaded.node(camera).unwrap().is_preview_mirrored());
+}
+
+#[test]
+fn a_mirrored_preview_puts_the_boxes_where_the_pictures_are_seen() {
+    use mc_model::composition::Rect;
+    let frame = Rect::new(0.1, 0.2, 0.3, 0.4);
+    assert_eq!(frame.on_screen(false), frame);
+    let seen = frame.on_screen(true);
+    assert!(seen.approx_eq(&Rect::new(0.6, 0.2, 0.3, 0.4)), "{seen:?}");
+    // Mirrored twice is where it was; the full picture stays the full picture
+    assert!(seen.on_screen(true).approx_eq(&frame));
+    assert!(Rect::UNIT.on_screen(true).approx_eq(&Rect::UNIT));
 }

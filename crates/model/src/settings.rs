@@ -77,11 +77,15 @@ pub struct CameraSettings {
     pub frame_rate: u32,
     #[serde(deserialize_with = "tolerant")]
     pub mirrored: bool,
+    /// Optional: the microphone of the person in this picture. Smart Cut shows this camera when
+    /// they speak (without one, every camera counts as speaking when any microphone is).
+    #[serde(deserialize_with = "tolerant", skip_serializing_if = "Option::is_none")]
+    pub voice: Option<uuid::Uuid>,
 }
 
 impl Default for CameraSettings {
     fn default() -> Self {
-        Self { device: None, resolution: CameraResolution::Hd1080, frame_rate: 30, mirrored: false }
+        Self { device: None, resolution: CameraResolution::Hd1080, frame_rate: 30, mirrored: false, voice: None }
     }
 }
 
@@ -617,7 +621,7 @@ impl CompositingSettings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VirtualCameraSettings {
     #[serde(deserialize_with = "tolerant")]
@@ -626,6 +630,21 @@ pub struct VirtualCameraSettings {
     /// to the camera. Offered unless switched off – it costs nothing while nobody listens.
     #[serde(deserialize_with = "tolerant")]
     pub microphone_off: bool,
+    /// The live panel shows the program mirrored, like the self view in Meet, Zoom or Teams –
+    /// only the preview: the meeting gets the picture the right way round.
+    #[serde(deserialize_with = "on_unless_off")]
+    pub mirror_preview: bool,
+}
+
+impl Default for VirtualCameraSettings {
+    fn default() -> Self {
+        Self { only_while_recording: false, microphone_off: false, mirror_preview: true }
+    }
+}
+
+/// For a switch that is on unless the file says otherwise: an unreadable value → on.
+fn on_unless_off<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(true))
 }
 
 tolerant_enum!(StreamService { Twitch, Youtube, Custom });

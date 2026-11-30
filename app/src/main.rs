@@ -17,6 +17,7 @@ mod live;
 mod program;
 mod script;
 mod smart_cut;
+mod snapshot;
 mod sync_check;
 mod textures;
 mod theme;

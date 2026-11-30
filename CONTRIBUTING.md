@@ -16,9 +16,13 @@ cargo clippy --workspace
   `crates/engine/examples` (`formats` and `chain` judge sync by themselves), and for screen capture
   `tools/capture-sandbox.sh tools/capture-test.sh`.
 - Anything a person would do with the window is tried by doing it: the app's `--script` presses
-  buttons (`click X Y`), and `tools/dialog-test.sh` answers the desktop's file dialogs. A path
-  that only a hand can reach is a path nobody has run – every file dialog ended the program for
-  that reason until somebody pressed Record.
+  buttons (`click X Y`), drags (`drag X1 Y1 X2 Y2`) and presses keys, and `tools/dialog-test.sh`
+  answers the desktop's file dialogs. A path that only a hand can reach is a path nobody has
+  run – every file dialog ended the program for that reason until somebody pressed Record.
+- Where a feature needs devices or people, stand-ins are made for the test instead of leaving
+  it untried: `tools/voices-test.sh` makes two cameras and two microphones out of test signals
+  to see whom Smart Cut shows when somebody speaks, `tools/sync-test.sh` a silent output for
+  the clicks of Check Sync.
 - Comments say why, not what. New ones in English.
 - The Mac app is the reference for how things behave. Where Linux has to differ, the README's
   "Things that work differently on Linux" says how.

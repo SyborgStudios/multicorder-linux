@@ -41,3 +41,4 @@ pub mod sync_analysis;
 pub mod live_sync;
 pub mod vcam;
 pub mod vmic;
+pub mod snapshot;

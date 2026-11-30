@@ -33,6 +33,17 @@
 //! "Choose Recordings Folder …" do, `export` what the Export button does.
 //! `microphone [off]` offers the sound of the first virtual camera output as a microphone, or
 //! stops offering it.
+//! `snapshot [KIND]` saves the program picture of the live panel's output (or of the first node of
+//! a kind) as the camera button does – `idle` waits until the file is written, which is printed;
+//! `mirror [off]` mirrors the live panel's preview of the first virtual camera or not;
+//! `voice CAMERA MICROPHONE|none` gives the CAMERA-th camera the MICROPHONE-th microphone (both
+//! counted from 1) as the voice of the person in it; `smartcut off|window-speaker|
+//! window-everyone|window|speaker|speaker-everyone` chooses Smart Cut for the live panel's
+//! output; `layer N` selects the N-th picture of that output's arrangement, as a click on it would.
+//! `roughcut TEMPLATE` does what "Smart Cut …" in the edit does with that template (names as for
+//! `smartcut`) and prints the scenes; `drag X1 Y1 X2 Y2` presses the pointer at one place, moves
+//! it to another and lets go; `scroll X Y DY` turns the wheel over a place (DY points; negative:
+//! further down the list).
 //! `click X Y`, `doubleclick X Y` and `rightclick X Y` press a pointer button at a place in the
 //! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
 //! their doing. `key COMBINATION` presses a key (`key ctrl+shift+s`, `key space`, `key left`),
@@ -92,6 +103,22 @@ pub enum Step {
     Folder(Option<PathBuf>),
     /// The virtual microphone of the first virtual camera output on or off
     Microphone(bool),
+    /// A snapshot of the program picture: of the live panel's output, or the first node of a kind
+    Snapshot(Option<NodeKind>),
+    /// The mirrored preview of the first virtual camera on or off
+    Mirror(bool),
+    /// The N-th camera gets the M-th microphone as its person's voice (from 1; `None`: none)
+    Voice(usize, Option<usize>),
+    /// Smart Cut of the live panel's output: off, or a template
+    SmartCut(Option<mc_model::composition::AutomationTemplate>),
+    /// Select the N-th picture (from 1) of the live output's arrangement
+    Layer(usize),
+    /// "Smart Cut …" in the edit with this template: "Create Rough Cut"
+    RoughCut(mc_model::composition::AutomationTemplate),
+    /// Press the pointer at one place, move it to another, let go
+    Drag([f32; 4]),
+    /// Turn the wheel over a place: x, y, and how far (points; negative: down the list)
+    Scroll([f32; 3]),
     /// The script may open dialogs of the desktop (something answers them)
     Dialogs(bool),
     /// Press a key with its modifiers
@@ -164,6 +191,19 @@ fn kind(name: &str) -> Option<NodeKind> {
     NodeKind::ALL.into_iter().find(|k| format!("{k:?}").to_lowercase() == wanted)
 }
 
+/// A Smart Cut template by its short name.
+fn template(name: &str) -> Option<mc_model::composition::AutomationTemplate> {
+    use mc_model::composition::AutomationTemplate as T;
+    match name {
+        "window-speaker" => Some(T::WindowWithSpeaker),
+        "window-everyone" => Some(T::WindowWithEveryone),
+        "window" => Some(T::WindowOnly),
+        "speaker" => Some(T::SpeakerOnly),
+        "speaker-everyone" => Some(T::SpeakerWithEveryone),
+        _ => None,
+    }
+}
+
 fn on(word: Option<&str>) -> bool {
     !matches!(word, Some("off" | "0" | "false"))
 }
@@ -218,6 +258,39 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             }
             ("delay", Some(ms)) => Step::Delay(ms.parse().map_err(|_| format!("delay: “{ms}” is not a number of milliseconds"))?),
             ("microphone", a) => Step::Microphone(on(a)),
+            ("snapshot", None) => Step::Snapshot(None),
+            ("snapshot", Some(k)) => Step::Snapshot(Some(kind(k).filter(|k| k.arranges_video()).ok_or_else(|| format!("snapshot: “{k}” has no program picture"))?)),
+            ("mirror", a) => Step::Mirror(on(a)),
+            ("voice", Some(pair)) => {
+                let words: Vec<&str> = pair.split_whitespace().collect();
+                let number = |w: &str| w.parse::<usize>().ok().filter(|n| *n >= 1);
+                match words[..] {
+                    [camera, "none"] => Step::Voice(number(camera).ok_or_else(|| format!("voice: “{camera}” is not the number of a camera"))?, None),
+                    [camera, microphone] => match (number(camera), number(microphone)) {
+                        (Some(c), Some(m)) => Step::Voice(c, Some(m)),
+                        _ => return Err(format!("voice: “{pair}” is not a camera's and a microphone's number")),
+                    },
+                    _ => return Err(format!("voice: “{pair}” is not a camera's and a microphone's number")),
+                }
+            }
+            ("smartcut", Some("off")) => Step::SmartCut(None),
+            ("smartcut", Some(which)) => Step::SmartCut(Some(template(which).ok_or_else(|| format!("smartcut: no template “{which}”"))?)),
+            ("roughcut", Some(which)) => Step::RoughCut(template(which).ok_or_else(|| format!("roughcut: no template “{which}”"))?),
+            ("scroll", Some(what)) => {
+                let numbers: Vec<f32> = what.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                match numbers[..] {
+                    [x, y, dy] if what.split_whitespace().count() == 3 => Step::Scroll([x, y, dy]),
+                    _ => return Err(format!("scroll: “{what}” is not a place and a distance (X Y DY)")),
+                }
+            }
+            ("drag", Some(places)) => {
+                let numbers: Vec<f32> = places.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+                match numbers[..] {
+                    [x1, y1, x2, y2] if places.split_whitespace().count() == 4 => Step::Drag([x1, y1, x2, y2]),
+                    _ => return Err(format!("drag: “{places}” is not two places (X1 Y1 X2 Y2)")),
+                }
+            }
+            ("layer", Some(n)) => Step::Layer(n.parse::<usize>().ok().filter(|n| *n >= 1).ok_or_else(|| format!("layer: “{n}” is not the number of a picture"))?),
             ("dialogs", a) => Step::Dialogs(on(a)),
             ("key", Some(combination)) => {
                 let (modifiers, key) = key_combination(combination).ok_or_else(|| format!("key: “{combination}” is no key"))?;
@@ -564,6 +637,92 @@ impl App {
                 }
                 None => println!("microphone: NO virtual camera in the project"),
             },
+            Step::Snapshot(kind) => {
+                let output = match kind {
+                    Some(kind) => self.project.nodes.iter().find(|n| n.kind == kind).map(|n| n.id),
+                    None => self.snapshot_output(),
+                };
+                let name = output.and_then(|o| self.project.node(o)).map_or("nothing", |n| n.name.as_str()).to_string();
+                if self.can_take_snapshot(output) {
+                    println!("snapshot: of “{name}”");
+                    self.take_snapshot(output);
+                } else {
+                    println!("snapshot: “{name}” has NO picture to take one of");
+                }
+            }
+            Step::Mirror(on) => match self.project.nodes.iter_mut().find(|n| n.kind == NodeKind::VirtualCamera) {
+                Some(node) => {
+                    node.settings.virtual_camera.mirror_preview = on;
+                    println!("mirror: the preview of “{}” is {}", node.name, if node.is_preview_mirrored() { "mirrored" } else { "as the others see it" });
+                    self.edited();
+                }
+                None => println!("mirror: NO virtual camera in the project"),
+            },
+            Step::Voice(camera, microphone) => {
+                let nth = |kind: NodeKind, n: usize| self.project.nodes.iter().filter(|x| x.kind == kind).nth(n - 1).map(|x| x.id);
+                match (nth(NodeKind::Camera, camera), microphone.map(|m| nth(NodeKind::Microphone, m))) {
+                    (Some(camera), None) | (Some(camera), Some(Some(_))) => {
+                        let voice = microphone.and_then(|m| nth(NodeKind::Microphone, m));
+                        if let Some(n) = self.project.node_mut(camera) {
+                            n.settings.camera.voice = voice;
+                        }
+                        self.changed();
+                        let name = |id: Option<mc_model::Uuid>| id.and_then(|id| self.project.node(id)).map_or("nobody's microphone".to_string(), |n| format!("“{}”", n.name));
+                        println!("voice: {} speaks with {}", name(Some(camera)), name(self.project.voice(camera)));
+                    }
+                    _ => println!("voice: NO such camera or microphone"),
+                }
+            }
+            Step::SmartCut(template) => match self.snapshot_output() {
+                Some(output) => {
+                    if let Some(node) = self.project.node_mut(output) {
+                        let automation = template.map(|template| mc_model::composition::LayoutAutomation { template, ..node.composition.automation.clone().unwrap_or_default() });
+                        node.composition.set_automation(automation);
+                        println!("smartcut: “{}” follows {template:?}", node.name);
+                    }
+                    self.changed();
+                }
+                None => println!("smartcut: NO output"),
+            },
+            Step::Layer(n) => match self.snapshot_output().and_then(|o| self.project.node(o)).and_then(|node| node.composition.layers.get(n - 1).map(|l| l.source_id)) {
+                Some(source) => {
+                    self.live.layer = Some(source);
+                    println!("layer: “{}”", self.project.node(source).map_or("?", |n| n.name.as_str()));
+                }
+                None => println!("layer: NO picture number {n}"),
+            },
+            Step::RoughCut(template) => {
+                self.editor.smart_cut.template = template;
+                let scenes = self.create_rough_cut();
+                println!("roughcut: {template:?}, {scenes} scene(s){}", if scenes == 0 { " – NOTHING to cut by" } else { "" });
+                let edit = &self.project.edit;
+                // a picture track is named by the file on it
+                let file = |track: mc_model::Uuid| edit.clips_on(track).first().and_then(|c| c.media_id()).and_then(|m| edit.media(m)).map_or("?".to_string(), |m| m.name.clone());
+                for scene in &edit.scenes {
+                    let shown: Vec<String> = scene.layout.layers.iter().filter(|l| l.is_visible).map(|l| file(l.source_id)).collect();
+                    println!("roughcut: from {:.1} s {:?}, main {:?}, shows [{}]", mc_model::edit::seconds(scene.time), scene.layout.preset, scene.layout.primary_source_id.map(file), shown.join(", "));
+                }
+            }
+            Step::Scroll([x, y, dy]) => {
+                let pos = egui::pos2(x, y);
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), modifiers: egui::Modifiers::NONE };
+                self.injected.extend([vec![egui::Event::PointerMoved(pos)], vec![], vec![wheel]].map(Injected::from));
+                println!("scroll: at {x:.0}, {y:.0} by {dy:.0}");
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(500)));
+                return;
+            }
+            Step::Drag([x1, y1, x2, y2]) => {
+                let (from, to) = (egui::pos2(x1, y1), egui::pos2(x2, y2));
+                let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                // there, pressed, moved in steps as a hand moves, let go
+                let mut frames = vec![vec![egui::Event::PointerMoved(from)], vec![], vec![press(from, true)]];
+                frames.extend((1..=8).map(|i| vec![egui::Event::PointerMoved(from + (to - from) * (i as f32 / 8.0))]));
+                frames.extend([vec![], vec![press(to, false)]]);
+                self.injected.extend(frames.into_iter().map(Injected::from));
+                println!("drag: from {x1:.0}, {y1:.0} to {x2:.0}, {y2:.0}");
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(900)));
+                return;
+            }
             Step::Folder(folder) => {
                 match folder {
                     Some(folder) => {
@@ -635,6 +794,33 @@ impl App {
                     let from = |media| self.project.inputs(n.id, media).iter().filter_map(|i| self.project.node(*i)).map(|i| i.name.clone()).collect::<Vec<_>>().join(", ");
                     println!("status: node “{}” ({:?}) shows [{}], hears [{}]", n.name, n.kind, from(mc_model::Media::Video), from(mc_model::Media::Audio));
                 }
+                // What each output shows right now, and who Smart Cut takes to be speaking
+                let name = |id: mc_model::Uuid| self.project.node(id).map_or("?".to_string(), |n| n.name.clone());
+                for n in self.project.nodes.iter().filter(|n| n.kind.arranges_video()) {
+                    let c = &n.composition;
+                    let shown: Vec<String> = c.layers.iter().filter(|l| l.is_visible).map(|l| name(l.source_id)).collect();
+                    let hidden: Vec<String> = c.layers.iter().filter(|l| !l.is_visible).map(|l| name(l.source_id)).collect();
+                    let places: Vec<String> = c.layers.iter().map(|l| format!("{} {:.3},{:.3} {:.3}×{:.3}", name(l.source_id), l.frame.x, l.frame.y, l.frame.w, l.frame.h)).collect();
+                    println!("status: “{}” places [{}]", n.name, places.join("; "));
+                    println!(
+                        "status: “{}” arranges {:?}, main {:?}, shows [{}], hides [{}], smart cut {:?}{}",
+                        n.name,
+                        c.preset,
+                        c.primary_source_id.map(name),
+                        shown.join(", "),
+                        hidden.join(", "),
+                        c.automation.as_ref().map(|a| a.template),
+                        if n.kind == NodeKind::VirtualCamera { format!(", preview mirrored {}", n.is_preview_mirrored()) } else { String::new() }
+                    );
+                }
+                for n in self.project.nodes.iter().filter(|n| n.kind == NodeKind::Camera) {
+                    println!("status: “{}” speaks with {:?}", n.name, self.project.voice(n.id).map(name));
+                }
+                let monitor = &self.director.monitor;
+                let mut speaking: Vec<String> = monitor.speaking.iter().map(|id| format!("{} {:.0} dB", name(*id), monitor.level(*id).unwrap_or(-120.0))).collect();
+                speaking.sort();
+                println!("status: speaking [{}], leading voice {:?}", speaking.join(", "), monitor.leading_voice.map(name));
+                println!("status: the picture selected in the live panel {:?}", self.live.layer.map(name));
                 println!("status: {:.1} s since the last input", crate::idle::seconds_since_input());
                 println!("status: kept awake through {}", crate::desktop::awake_through());
                 println!("status: virtual camera {:?}, engine {:?}", self.vcam.state(), self.engine.virtual_camera_status());
@@ -734,6 +920,33 @@ mod tests {
             Step::Menu(MenuEntry::ShowRecordings),
             Step::Menu(MenuEntry::ChooseFolder),
         ]);
+        use mc_model::composition::AutomationTemplate as T;
+        assert_eq!(
+            parse("snapshot; snapshot virtual-camera; mirror; mirror off; voice 1 2; voice 2 none; smartcut speaker; smartcut window-everyone; smartcut off; layer 2").unwrap(),
+            [
+                Step::Snapshot(None),
+                Step::Snapshot(Some(NodeKind::VirtualCamera)),
+                Step::Mirror(true),
+                Step::Mirror(false),
+                Step::Voice(1, Some(2)),
+                Step::Voice(2, None),
+                Step::SmartCut(Some(T::SpeakerOnly)),
+                Step::SmartCut(Some(T::WindowWithEveryone)),
+                Step::SmartCut(None),
+                Step::Layer(2),
+            ]
+        );
+        assert_eq!(parse("roughcut speaker; drag 10 20 30.5 40").unwrap(), [Step::RoughCut(T::SpeakerOnly), Step::Drag([10.0, 20.0, 30.5, 40.0])]);
+        assert!(parse("roughcut off").is_err());
+        assert!(parse("drag 1 2 3").is_err());
+        assert_eq!(parse("scroll 520 600 -300").unwrap(), [Step::Scroll([520.0, 600.0, -300.0])]);
+        assert!(parse("scroll 1 2").is_err());
+        assert!(parse("snapshot camera").unwrap_err().contains("no program picture"));
+        assert!(parse("voice 1").is_err());
+        assert!(parse("voice 0 1").is_err());
+        assert!(parse("voice first second").is_err());
+        assert!(parse("smartcut loudest").is_err());
+        assert!(parse("layer 0").is_err());
         assert!(parse("delay late").is_err());
         assert!(parse("sync microphone camera").is_err());
         assert!(parse("wait soon").is_err());

@@ -1,10 +1,11 @@
 //! Global shortcuts that work while another program is in front (Mac: `GlobalHotKeys.swift`,
-//! ⌃⌥⌘R/P/1–5 → here Ctrl+Alt+Shift).
+//! ⌃⌥⌘R/P/S/1–5 → here Ctrl+Alt+Shift).
 //!
 //! Under Wayland a program cannot grab keys by itself. It announces its actions through the
 //! GlobalShortcuts portal with a preferred key; the desktop decides how they get bound: KDE and
 //! GNOME ask the user, Hyprland wants a line such as
-//! `bind = CTRL ALT SHIFT, R, global, :record-stop` (names: `hyprctl globalshortcuts`).
+//! `bind = CTRL ALT SHIFT, R, global, :record-stop` (names: `hyprctl globalshortcuts`; the
+//! others: `pause`, `snapshot`, `layout-1` … `layout-5`).
 
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
@@ -15,18 +16,22 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 pub enum HotKey {
     RecordStop,
     Pause,
+    /// A snapshot of the program picture
+    Snapshot,
     Layout(usize),
 }
 
 /// Identifiers under which the desktop knows the actions.
 pub const RECORD_STOP: &str = "record-stop";
 pub const PAUSE: &str = "pause";
+pub const SNAPSHOT: &str = "snapshot";
 const LAYOUT: &str = "layout-";
 
 fn key_for(id: &str) -> Option<HotKey> {
     match id {
         RECORD_STOP => Some(HotKey::RecordStop),
         PAUSE => Some(HotKey::Pause),
+        SNAPSHOT => Some(HotKey::Snapshot),
         other => other.strip_prefix(LAYOUT)?.parse::<usize>().ok().filter(|n| (1..=5).contains(n)).map(|n| HotKey::Layout(n - 1)),
     }
 }
@@ -35,6 +40,7 @@ fn shortcuts() -> Vec<NewShortcut> {
     let mut list = vec![
         NewShortcut::new(RECORD_STOP, tr("Aufnehmen / Stopp", "Record / Stop")).preferred_trigger("CTRL+ALT+SHIFT+r"),
         NewShortcut::new(PAUSE, tr("Pause / Weiter", "Pause / Resume")).preferred_trigger("CTRL+ALT+SHIFT+p"),
+        NewShortcut::new(SNAPSHOT, tr("Snapshot", "Snapshot")).preferred_trigger("CTRL+ALT+SHIFT+s"),
     ];
     for n in 1..=5 {
         let description = format!("{} {n}", tr("Anordnung", "Layout"));
@@ -89,11 +95,12 @@ mod tests {
     fn identifiers_map_to_actions() {
         assert_eq!(key_for("record-stop"), Some(HotKey::RecordStop));
         assert_eq!(key_for("pause"), Some(HotKey::Pause));
+        assert_eq!(key_for("snapshot"), Some(HotKey::Snapshot));
         assert_eq!(key_for("layout-1"), Some(HotKey::Layout(0)));
         assert_eq!(key_for("layout-5"), Some(HotKey::Layout(4)));
         assert_eq!(key_for("layout-6"), None);
         assert_eq!(key_for("layout-0"), None);
         assert_eq!(key_for("something"), None);
-        assert_eq!(shortcuts().len(), 7);
+        assert_eq!(shortcuts().len(), 8);
     }
 }

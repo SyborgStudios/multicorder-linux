@@ -155,6 +155,11 @@ impl App {
                     ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, text, theme::regular(13.0), Color32::from_white_alpha(140));
                 }
             }
+            // A snapshot of this picture: a short flash, then – at the top, away from the controls –
+            // where it went
+            if let Some(o) = out {
+                crate::snapshot::feedback(self, ui, area, o, true, &p);
+            }
             // REC, PAUSE oder LIVE in der Ecke
             if let Some(n) = &node {
                 let scale = if fullscreen { 1.6 } else { 1.2 };
@@ -192,6 +197,9 @@ impl App {
                                         }
                                     }
                                 });
+                            }
+                            if let Some(o) = out.filter(|o| self.can_take_snapshot(Some(*o))) {
+                                crate::snapshot::button(self, ui, o, true);
                             }
                             if !fullscreen {
                                 let pin = ph::PUSH_PIN;

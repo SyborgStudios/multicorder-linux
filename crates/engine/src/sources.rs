@@ -76,7 +76,9 @@ impl Drop for SourceRuntime {
 pub fn config_key(node: &Node) -> String {
     let s = &node.settings;
     let v = match node.kind {
-        NodeKind::Camera => serde_json::to_string(&s.camera),
+        // (whose microphone belongs to the person in the picture is Smart Cut's business, not the
+        // capture's: giving a camera its microphone must not open the camera anew)
+        NodeKind::Camera => serde_json::to_string(&mc_model::settings::CameraSettings { voice: None, ..s.camera.clone() }),
         NodeKind::Microphone => serde_json::to_string(&s.microphone),
         NodeKind::Screen | NodeKind::Window => serde_json::to_string(&s.screen),
         NodeKind::SystemAudio => serde_json::to_string(&s.system_audio),
@@ -588,4 +590,31 @@ fn test_bars(w: u32, h: u32) -> Vec<u8> {
         }
     }
     px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source is stopped and started again when the settings that concern its capture change –
+    /// and only then.
+    #[test]
+    fn giving_a_camera_its_microphone_does_not_open_it_anew() {
+        let mut p = mc_model::Project::new("t");
+        let camera = p.add_node(NodeKind::Camera, None, [0.0, 0.0]);
+        let microphone = p.add_node(NodeKind::Microphone, None, [0.0, 0.0]);
+        let before = config_key(p.node(camera).unwrap());
+        p.node_mut(camera).unwrap().settings.camera.voice = Some(microphone);
+        assert_eq!(config_key(p.node(camera).unwrap()), before, "the microphone of the person in the picture is not the capture's business");
+        // What the capture does depend on still counts
+        p.node_mut(camera).unwrap().settings.camera.mirrored = true;
+        let mirrored = config_key(p.node(camera).unwrap());
+        assert_ne!(mirrored, before);
+        p.node_mut(camera).unwrap().settings.camera.frame_rate = 60;
+        assert_ne!(config_key(p.node(camera).unwrap()), mirrored);
+        // … and a microphone's own settings count for the microphone
+        let quiet = config_key(p.node(microphone).unwrap());
+        p.node_mut(microphone).unwrap().settings.microphone.input_gain_db = 6.0;
+        assert_ne!(config_key(p.node(microphone).unwrap()), quiet);
+    }
 }

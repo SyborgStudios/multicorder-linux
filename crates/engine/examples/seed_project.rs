@@ -7,6 +7,8 @@
 use mc_model::{Media, NodeKind, Project};
 
 fn main() -> anyhow::Result<()> {
+    // (the names the nodes get by themselves are English ones, whatever the desktop speaks)
+    mc_model::i18n::set_lang(mc_model::i18n::Lang::En);
     let dir = std::path::PathBuf::from(std::env::args().nth(1).ok_or_else(|| anyhow::anyhow!("usage: seed_project folder [outputs] [camera]"))?);
     let outputs: usize = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(1);
     let mut p = Project::new("Measuring");

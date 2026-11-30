@@ -177,18 +177,21 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
     ui.horizontal(|ui| {
         let mut sel = out;
         let items: Vec<(Uuid, String)> = outputs.iter().map(|(id, name, k)| (*id, format!("{} {}", theme::icon(*k), name))).collect();
-        // Tabs only while they fit next to the three view buttons; otherwise a menu
+        // Tabs only while they fit next to the buttons on the right (snapshot, the three views,
+        // and for a virtual camera the mirror); otherwise a menu
+        let is_camera = outputs.iter().any(|(id, _, k)| *id == out && *k == NodeKind::VirtualCamera);
+        let buttons = if is_camera { 140.0 } else { 112.0 };
         let font = theme::regular(12.0);
         let tabs_width: f32 = items.iter().map(|(_, label)| ui.fonts(|f| f.layout_no_wrap(label.clone(), font.clone(), Color32::WHITE).size().x) + 22.0).sum();
-        if outputs.len() <= 4 && tabs_width + 84.0 <= column.width() {
+        if outputs.len() <= 4 && tabs_width + buttons <= column.width() {
             if widgets::segmented(ui, &mut sel, &items, p) {
                 app.live.output = Some(sel);
                 app.live.layer = None;
             }
         } else {
             let current = outputs.iter().find(|o| o.0 == out).map(|o| o.1.clone()).unwrap_or_default();
-            // As wide as the room next to the three view buttons; a long name is cut short
-            let room = Vec2::new((column.width() - 78.0).max(60.0), ui.spacing().interact_size.y);
+            // As wide as the room next to the buttons; a long name is cut short
+            let room = Vec2::new((column.width() - buttons + 6.0).max(60.0), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 egui::ComboBox::from_id_salt("outputs").selected_text(current).width(60.0).truncate().show_ui(ui, |ui| {
                     for (id, name, _) in outputs {
@@ -206,6 +209,10 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // Größere Ansichten: ganzes Fenster, schwebendes Fenster, Vollbild
             crate::program::view_buttons(app, ui);
+            crate::snapshot::button(app, ui, out, false);
+            if is_camera {
+                mirror_button(app, ui, out, p);
+            }
             // das Format nur, wenn neben den Tabs Platz ist
             if let Some(text) = format.filter(|_| ui.available_width() > 120.0) {
                 ui.add_space(6.0);
@@ -221,9 +228,13 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
     let mon = Rect::from_center_size(avail.center(), size);
     ui.painter().rect_filled(mon, 6.0, Color32::BLACK);
     let program = app.engine.hubs.latest(app.program_hub(out));
+    // A virtual camera's picture is shown mirrored, like the self view in a meeting. Only here:
+    // the frames, and the composition, stay as they are.
+    let mirrored = node.is_preview_mirrored();
     if let (Some(f), Some(rs)) = (program, frame.wgpu_render_state()) {
         let id = app.textures.id(rs, &f.texture);
-        egui::Image::new(egui::load::SizedTexture::new(id, mon.size())).corner_radius(6.0).paint_at(ui, mon);
+        let uv = if mirrored { Rect::from_min_max(Pos2::new(1.0, 0.0), Pos2::new(0.0, 1.0)) } else { Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)) };
+        egui::Image::new(egui::load::SizedTexture::new(id, mon.size())).uv(uv).corner_radius(6.0).paint_at(ui, mon);
     } else {
         ui.painter().text(
             mon.center(),
@@ -246,8 +257,15 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
         ui.painter().galley(r.min + Vec2::new(6.0, 3.0), g, Color32::WHITE);
     }
 
-    // Ebenen: anzeigen, auswählen, verschieben, Ecken ziehen
-    let to_screen = |r: &NRect| Rect::from_min_size(Pos2::new(mon.left() + r.x as f32 * mon.width(), mon.top() + r.y as f32 * mon.height()), Vec2::new(r.w as f32 * mon.width(), r.h as f32 * mon.height()));
+    // Ebenen: anzeigen, auswählen, verschieben, Ecken ziehen. On a mirrored picture the boxes,
+    // handles and drags follow what is seen; the names stay readable.
+    let to_screen = |r: &NRect| {
+        let r = r.on_screen(mirrored);
+        Rect::from_min_size(Pos2::new(mon.left() + r.x as f32 * mon.width(), mon.top() + r.y as f32 * mon.height()), Vec2::new(r.w as f32 * mon.width(), r.h as f32 * mon.height()))
+    };
+    // Where the four corners of a layer are drawn, in the composition's order: top left, top
+    // right, bottom left, bottom right (mirrored: each on the other side)
+    let corners = |r: Rect| if mirrored { [r.right_top(), r.left_top(), r.right_bottom(), r.left_bottom()] } else { [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] };
     let resp = ui.interact(mon, ui.id().with("monitor"), Sense::click_and_drag());
     let ptr = ui.input(|i| i.pointer.hover_pos());
     let layers = node.composition.layers.clone();
@@ -278,12 +296,14 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
         }
     }
     if resp.drag_started() || resp.clicked() {
-        if let Some(pt) = ptr {
+        // What was pressed is what is under the place of the press – a drag is only known as one
+        // a few points later, and by then the pointer may have left the corner it took hold of.
+        if let Some(pt) = ui.input(|i| i.pointer.press_origin()).or(ptr) {
             // Ecke der ausgewählten Ebene?
             let mut hit = None;
             if let Some(sel) = app.live.layer.and_then(|id| layers.iter().find(|l| l.source_id == id && l.is_visible)) {
                 let r = to_screen(&sel.frame);
-                for (i, c) in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()].iter().enumerate() {
+                for (i, c) in corners(r).iter().enumerate() {
                     if c.distance(pt) < 10.0 {
                         hit = Some((sel.source_id, i as u8 + 1));
                     }
@@ -301,7 +321,8 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
     if resp.dragged() {
         if let Some((id, handle)) = app.live.drag {
             let d = resp.drag_delta();
-            let (dx, dy) = ((d.x / mon.width()) as f64, (d.y / mon.height()) as f64);
+            // (a drag to the right on a mirrored picture moves the layer left in the composition)
+            let (dx, dy) = ((if mirrored { -d.x } else { d.x } / mon.width()) as f64, (d.y / mon.height()) as f64);
             let free = ui.input(|i| i.modifiers.shift);
             if let Some(n) = app.project.node_mut(out) {
                 n.composition.update_layer(id, |l| {
@@ -350,6 +371,32 @@ fn monitor(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame,
     if resp.drag_stopped() {
         app.live.drag = None;
     }
+    // A snapshot of this picture: a short flash, then where it went
+    crate::snapshot::feedback(app, ui, mon, out, false, p);
+}
+
+/// Mirrors the live panel's picture of a virtual camera, like the self view in a meeting app
+/// (saved per output).
+fn mirror_button(app: &mut App, ui: &mut egui::Ui, out: Uuid, p: &Palette) {
+    let on = app.project.node(out).is_some_and(|n| n.settings.virtual_camera.mirror_preview);
+    let hint = if on {
+        tr(
+            "Gespiegelt wie dein eigenes Bild im Meeting – die anderen sehen es richtig herum. Klicke, um es ungespiegelt zu zeigen.",
+            "Mirrored like your own picture in the meeting – the others see it the right way round. Click to show it unmirrored.",
+        )
+    } else {
+        tr(
+            "Bild gespiegelt zeigen, wie dein eigenes Bild im Meeting. Die anderen sehen es weiterhin richtig herum.",
+            "Show the picture mirrored, like your own picture in the meeting. The others still see it the right way round.",
+        )
+    };
+    let glyph = egui::RichText::new(ph::FLIP_HORIZONTAL).color(if on { p.accent } else { p.secondary });
+    if ui.add(egui::Button::new(glyph).frame(false)).on_hover_text(hint).clicked() {
+        if let Some(n) = app.project.node_mut(out) {
+            n.settings.virtual_camera.mirror_preview = !on;
+        }
+        app.edited();
+    }
 }
 
 fn arrangement(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) {
@@ -359,12 +406,15 @@ fn arrangement(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) {
     let sources = c.sources();
     let mut changed = false;
     widgets::section_title(ui, tr("Anordnung", "Layout"), p);
+    // The five buttons share the column's width: in a narrow window they were wider than it,
+    // and everything laid out against the right edge after them ran past it.
+    let preset_width = ((ui.available_width() - 16.0) / 5.0).clamp(28.0, 40.0).floor();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, preset) in LayoutPreset::ALL.iter().enumerate() {
             let active = c.preset == Some(*preset);
             let enabled = sources.len() >= 2 || *preset == LayoutPreset::Single;
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(40.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(preset_width, 30.0), if enabled { Sense::click() } else { Sense::hover() });
             ui.painter().rect(
                 r,
                 7.0,
@@ -388,9 +438,20 @@ fn arrangement(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) {
     {
         use mc_model::composition::{AutomationTemplate, LayoutAutomation};
         let mut template = c.automation.as_ref().map(|a| a.template);
-        let mut items: Vec<(Option<AutomationTemplate>, &str)> = vec![(None, tr("Aus", "Off"))];
-        items.extend(AutomationTemplate::ALL.iter().map(|t| (Some(*t), t.label())));
-        if crate::inspector::combo(ui, "smartcut", &mut template, &items) {
+        let before = template;
+        let shown = template.map_or(tr("Aus", "Off"), |t| t.label());
+        egui::ComboBox::from_id_salt("smartcut").selected_text(shown).width(ui.available_width().min(232.0)).truncate().show_ui(ui, |ui| {
+            ui.selectable_value(&mut template, None, tr("Aus", "Off"));
+            ui.separator();
+            for t in AutomationTemplate::window_templates() {
+                ui.selectable_value(&mut template, Some(t), t.label());
+            }
+            ui.separator();
+            for t in AutomationTemplate::speaker_templates() {
+                ui.selectable_value(&mut template, Some(t), t.label());
+            }
+        });
+        if template != before {
             let comp = &mut app.project.node_mut(out).unwrap().composition;
             match template {
                 None => comp.set_automation(None),
@@ -403,13 +464,21 @@ fn arrangement(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) {
             changed = true;
         }
         if let Some(a) = &c.automation {
-            let mut idle = a.speaker_when_idle;
-            if ui.checkbox(&mut idle, tr("Sprecher groß, wenn niemand tippt", "Speaker big when nobody types")).changed() {
-                let comp = &mut app.project.node_mut(out).unwrap().composition;
-                comp.set_automation(Some(LayoutAutomation { speaker_when_idle: idle, ..a.clone() }));
-                changed = true;
+            if a.template.follows_window() {
+                let mut idle = a.speaker_when_idle;
+                if ui.checkbox(&mut idle, tr("Sprecher groß, wenn niemand tippt", "Speaker big when nobody types")).changed() {
+                    let comp = &mut app.project.node_mut(out).unwrap().composition;
+                    comp.set_automation(Some(LayoutAutomation { speaker_when_idle: idle, ..a.clone() }));
+                    changed = true;
+                }
             }
-            ui.label(egui::RichText::new(tr("Folgt dem Fenster, in dem du arbeitest, und dem, der spricht. Wählst du selbst eine Anordnung, schaltet es sich aus.", "Follows the window you work in and who speaks. Choosing a layout yourself turns it off.")).font(theme::regular(10.5)).color(p.tertiary));
+            let text = if a.template.follows_window() {
+                tr("Folgt dem Fenster, in dem du arbeitest, und dem, der spricht. Wählst du selbst eine Anordnung, schaltet es sich aus.", "Follows the window you work in and who speaks. Choosing a layout yourself turns it off.")
+            } else {
+                tr("Zeigt, wer gerade spricht. Wählst du selbst eine Anordnung, schaltet es sich aus.", "Shows whoever speaks. Choosing a layout yourself turns it off.")
+            };
+            ui.label(egui::RichText::new(text).font(theme::regular(10.5)).color(p.tertiary));
+            changed |= voice_links(app, ui, p, out);
         }
     }
 
@@ -534,6 +603,67 @@ fn arrangement(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) {
     }
 }
 
+/// Which microphone belongs to which camera of an output, so Smart Cut knows who speaks – shown
+/// where it matters: several people in the picture. Under a linked microphone its level, which
+/// shows that it hears the person.
+fn voice_links(app: &mut App, ui: &mut egui::Ui, p: &Palette, out: Uuid) -> bool {
+    let project = &app.project;
+    let people: Vec<Uuid> = project.inputs(out, mc_model::Media::Video).into_iter().filter(|i| !project.shows_content(*i)).collect();
+    let mut cameras: Vec<(Uuid, String, Option<Uuid>)> = Vec::new();
+    for person in &people {
+        let source = project.picture_source(*person);
+        if let Some(n) = project.node(source).filter(|n| n.kind == NodeKind::Camera) {
+            if !cameras.iter().any(|c| c.0 == source) {
+                cameras.push((source, n.name.clone(), n.settings.camera.voice));
+            }
+        }
+    }
+    if people.len() < 2 || cameras.is_empty() || project.voice_candidates().is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new(tr("Mikrofone", "Microphones")).font(theme::semibold(11.0)).color(p.secondary));
+    let mut unlinked = false;
+    for (camera, name, voice) in &cameras {
+        let mut voice = *voice;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.label(egui::RichText::new(theme::icon(NodeKind::Camera)).font(theme::regular(11.0)).color(p.secondary));
+            let room = (ui.available_width() - 126.0).max(30.0);
+            ui.allocate_ui_with_layout(Vec2::new(room, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(name).font(theme::regular(11.5))).truncate());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::inspector::voice_picker(ui, "voice-link", &app.project, *camera, &mut voice, 112.0) {
+                    if let Some(n) = app.project.node_mut(*camera) {
+                        n.settings.camera.voice = voice;
+                    }
+                    changed = true;
+                }
+            });
+        });
+        match app.project.voice(*camera) {
+            Some(microphone) => {
+                let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width() - 18.0, 3.0), Sense::hover());
+                widgets::meter(ui.painter(), bar.translate(Vec2::new(18.0, 0.0)), app.engine.meters.level(MeterKey::Source(microphone)), true, p);
+            }
+            None => unlinked = true,
+        }
+    }
+    if cameras.len() > 1 && unlinked {
+        ui.label(
+            egui::RichText::new(tr(
+                "Gib jeder Kamera das Mikrofon der Person darin – dann weiß der Smart-Schnitt, wen er zeigen soll.",
+                "Give each camera the microphone of the person in it – then Smart Cut knows whom to show.",
+            ))
+            .font(theme::regular(10.5))
+            .color(p.tertiary),
+        );
+    }
+    changed
+}
+
 /// Ein Bild einer Anordnung: Füllen oder Einpassen, Ausschnitt je Seite, Reihenfolge, Ausblenden –
 /// im Live-Bereich und im Inspektor des Schnitts für eine Szene. Gibt zurück, ob sich etwas geändert hat.
 pub fn layer_controls(ui: &mut egui::Ui, p: &Palette, c: &mut mc_model::CompositionModel, layer: &mc_model::LayerPlacement) -> bool {
@@ -565,8 +695,11 @@ pub fn layer_controls(ui: &mut egui::Ui, p: &Palette, c: &mut mc_model::Composit
             c.bring_to_front(layer.source_id);
             changed = true;
         }
-        if ui.button(ph::EYE_SLASH).on_hover_text(tr("Ausblenden", "Hide")).clicked() {
-            c.hide(layer.source_id);
+        // The same button brings a hidden picture back, where it was
+        let visible = c.layer(layer.source_id).map_or(layer.is_visible, |l| l.is_visible);
+        let (glyph, hint) = if visible { (ph::EYE_SLASH, tr("Ausblenden", "Hide")) } else { (ph::EYE, tr("Einblenden", "Show")) };
+        if ui.button(glyph).on_hover_text(hint).clicked() {
+            c.set_visible(layer.source_id, !visible);
             changed = true;
         }
     });

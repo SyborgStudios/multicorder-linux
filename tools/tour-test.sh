@@ -74,8 +74,9 @@ echo "== The menus"
 tour "View menu" "wait 2; $view; click 112 44; $view; click 112 44; $view; click 122 72; $view; click 122 72; $view; click 119 100; $view; click 119 100; $view; click 175 140; wait 0.5; $view; click 175 140; $view; click 127 236; wait 1; $view; click 180 168; wait 1; $view; click 158 196; wait 1; shot $SANDBOX/tour-view.png; quit" --demo
 tour "Help and Window menus" "wait 2; $help; click 165 44; $help; click 174 72; wait 0.7; shot $SANDBOX/tour-shortcuts.png; shortcuts off; $window; click 263 44; wait 1; $window; click 263 44; wait 0.5; compact; wait 0.7; compact off; quit" --demo
 check "Help opens the help page" "$(cat "$SANDBOX/opened.log")" "multicorder.net/help"
-tour "Recording menu" "wait 2; $recording; click 177 44; wait 2; status; $recording; click 175 72; wait 1; $recording; click 175 72; wait 1; $recording; click 177 44; idle; wait 0.5; status; $recording; click 200 180; wait 1; shot $SANDBOX/tour-sync.png; quit" --demo
+tour "Recording menu" "wait 2; $recording; click 177 44; wait 2; status; $recording; click 175 72; wait 1; $recording; click 175 72; wait 1; $recording; click 200 180; idle; $recording; click 177 44; idle; wait 0.5; status; $recording; click 200 180; idle; $recording; click 200 220; wait 1; shot $SANDBOX/tour-sync.png; quit" --demo
 check "Recording › Record records, and stops again" "$(echo "$last" | grep 'status: recording [tf]' | tr '\n' ' ')" "recording true.*recording false"
+check "Recording › Take Snapshot saves a picture, while recording and after" "$(echo "$last" | grep -c "^snapshot: $SANDBOX/takes/Example/Recording .*png")" "^2$"
 tour "File menu" "dialogs on; wait 2; $file; click 45 140; idle; wait 0.5; $file; click 45 140; wait 0.5; status; $file; click 36 208; wait 0.7; mode record; $file; click 45 44; wait 1; status; quit" --demo
 check "Save Project asks for a file the first time and saves into it after" "$(ls "$SANDBOX/projects")" "^Tour.multicorder$"
 check "New Project starts an empty one" "$(echo "$last" | grep 'status: project' | tail -1)" "project “(Untitled Project|Unbenanntes Projekt)[^”]*” in None"
@@ -92,9 +93,16 @@ tour "a take thrown away, and one restarted" "wait 2; record; wait 1.5; discard;
 tour "the banner after a take" "wait 2; record; wait 2; stop; idle; wait 0.5; click 547 107; wait 0.5; click 675 107; idle; wait 0.7; shot $SANDBOX/tour-cut-now.png; quit" --demo
 check "“Cut Now” puts the take on the timeline" "$last" "^edit: [1-9].* 1 media file"
 
+# The buttons next to the output's tabs – the camera, and for a virtual camera the mirror –, the
+# camera of the picture across the whole window, the Smart Cut menu with its two groups, and the
+# microphone of a camera in the inspector
+tour "the live panel's new buttons" "wait 2; click 328 421; idle; add virtualcamera; connect testpattern virtualcamera; live virtualcamera; wait 1; click 307 421; wait 0.4; click 307 421; click 328 421; idle; enlarge; wait 0.6; click 951 102; click 972 102; idle; enlarge off; wait 0.4; click 525 509; wait 0.4; click 502 452; wait 0.5; click 525 509; wait 0.4; key escape; add camera; add microphone; select camera; wait 0.5; click 960 423; wait 0.4; key escape; status; shot $SANDBOX/tour-live.png; quit" --demo
+check "the camera button made three pictures" "$(echo "$last" | grep -c "^snapshot: $SANDBOX/takes/Example/.*png")" "^3$"
+check "the Smart Cut menu chose “Only Whoever Speaks”" "$last" "smart cut Some\(SpeakerOnly\)"
+
 echo "== The keyboard, and the question before a take is thrown away"
 # (the question's three buttons: Discard at 528 348, Stop and Save Instead at 528 376, Keep Recording at 528 404)
-tour "keys while recording" "wait 2; key ctrl+shift+m; wait 0.5; key ctrl+shift+m; key ctrl+alt+p; wait 0.5; key ctrl+alt+p; rearrange; wait 0.7; key ctrl+z; record; wait 1.5; key ctrl+alt+.; wait 0.5; shot $SANDBOX/tour-question.png; click 528 404; wait 1; status; key ctrl+alt+r; wait 0.5; click 528 376; idle; wait 0.5; status; record; wait 1.5; key ctrl+alt+.; wait 0.5; click 528 348; idle; wait 0.5; status; key ctrl+e; wait 0.5; key ctrl+shift+e; wait 0.5; quit" --demo
+tour "keys while recording" "wait 2; key ctrl+shift+m; wait 0.5; key ctrl+shift+m; key ctrl+alt+p; wait 0.5; key ctrl+alt+p; key ctrl+alt+s; idle; rearrange; wait 0.7; key ctrl+z; record; wait 1.5; key ctrl+alt+.; wait 0.5; shot $SANDBOX/tour-question.png; click 528 404; wait 1; status; key ctrl+alt+r; wait 0.5; click 528 376; idle; wait 0.5; status; record; wait 1.5; key ctrl+alt+.; wait 0.5; click 528 348; idle; wait 0.5; status; key ctrl+e; wait 0.5; key ctrl+shift+e; wait 0.5; quit" --demo
 check "“Keep Recording” keeps recording, “Stop and Save Instead” stops, “Discard Take” ends it too" "$(echo "$last" | grep 'status: recording [tf]' | tr '\n' ' ')" "recording true.*recording false.*recording false"
 
 echo "== The edit"
@@ -106,6 +114,9 @@ other=$(ls "$SANDBOX/takes/Example"/*.mp4 2> /dev/null | head -1)
 tour "a file dropped onto the edit" "$edit_start; drop ${other:-$SANDBOX/none.mp4}; idle; wait 0.7; quit" --demo
 check "the dropped file is in the edit's media, next to the take" "$last" "^edit: .* 2 media file"
 tour "Smart Cut" "$edit_start; click 373 50; wait 1; shot $SANDBOX/tour-smart-cut.png; click 688 472; wait 1; shot $SANDBOX/tour-rough-cut.png; quit" --demo
+# … and with the template that follows whoever speaks, chosen from the sheet's menu (the sheet is
+# a row shorter then: "Create Rough Cut" sits higher)
+tour "Smart Cut by who speaks" "$edit_start; click 373 50; wait 1; click 525 324; wait 0.5; click 525 449; wait 0.5; shot $SANDBOX/tour-smart-cut-speaker.png; click 687 456; wait 1; quit" --demo
 tour "the export sheet" "$edit_start; click 260 50; wait 1; shot $SANDBOX/tour-export-sheet.png; quit" --demo
 
 echo

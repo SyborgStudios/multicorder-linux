@@ -101,6 +101,8 @@ pub struct App {
     pub(crate) sync_requested: bool,
     /// The dialog of the desktop that is open (choose a folder, open a file …)
     pub dialogs: crate::dialogs::Dialogs,
+    /// Snapshots of the program picture: being written, the flash, where the last one went
+    pub snapshots: crate::snapshot::Snapshots,
     /// `--script`: the script may open dialogs of the desktop (something answers them)
     pub(crate) script_dialogs: bool,
 }
@@ -224,6 +226,7 @@ impl App {
             sync: None,
             sync_requested: false,
             dialogs: Default::default(),
+            snapshots: Default::default(),
             script_dialogs: false,
             launch,
         }
@@ -242,6 +245,7 @@ impl App {
             || matches!(self.editor.export.status, crate::export_view::ExportStatus::Exporting(..))
             || self.sync.as_ref().is_some_and(|s| s.is_running())
             || self.dialogs.is_open()
+            || self.snapshots.is_saving()
     }
 
     /// Viermal pro Sekunde: die Bildformen der Quellen an die Anordnungen geben – Fenster und
@@ -492,6 +496,7 @@ impl eframe::App for App {
         }
         self.poll_finishing();
         self.poll_dialog();
+        self.poll_snapshots();
         crate::export_view::poll(self);
         self.export_keys(ctx);
         self.handle_hotkeys(ctx);
@@ -796,6 +801,13 @@ impl App {
                         self.ask_to_discard_take(false);
                     }
                     ui.separator();
+                    // The program picture of the live panel's output as a PNG next to the recordings
+                    let output = self.snapshot_output();
+                    if ui.add_enabled(self.can_take_snapshot(output), egui::Button::new(format!("{}   {}", tr("Snapshot machen", "Take Snapshot"), mc_model::i18n::keys("Strg+Alt+S")))).clicked() {
+                        ui.close_menu();
+                        self.take_snapshot(output);
+                    }
+                    ui.separator();
                     if ui.add_enabled(!recording && self.mode == Mode::Record, egui::Button::new(tr("Sync prüfen …", "Check Sync …"))).clicked() {
                         ui.close_menu();
                         let from = match self.selection {
@@ -1057,9 +1069,13 @@ impl App {
 
     /// Strg+E: im Schnitt das Export-Fenster, sonst der Export-Bereich; Strg+Umschalt+E: zum Schnitt.
     fn export_keys(&mut self, ctx: &egui::Context) {
-        // Strg+S sichern, Strg+Umschalt+S sichern unter
-        let (s, shift_s) = ctx.input(|i| (i.modifiers.ctrl && i.key_pressed(egui::Key::S), i.modifiers.shift));
-        if s {
+        // Strg+S sichern, Strg+Umschalt+S sichern unter, Strg+Alt+S: a snapshot of the program picture
+        let (s, shift_s, alt_s) = ctx.input(|i| (i.modifiers.ctrl && i.key_pressed(egui::Key::S), i.modifiers.shift, i.modifiers.alt));
+        if s && alt_s {
+            if !shift_s {
+                self.take_snapshot(None);
+            }
+        } else if s {
             if shift_s {
                 self.save_dialog();
             } else {

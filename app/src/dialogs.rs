@@ -76,6 +76,8 @@ pub enum Then {
     Export,
     /// Show the folder in the file manager
     Show,
+    /// A snapshot of this output's program picture was asked for
+    Snapshot(Uuid),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -338,11 +340,13 @@ impl App {
                         Then::Record => self.record(),
                         Then::Export => crate::export_view::export_pressed(self),
                         Then::Show => mc_engine::platform::open(folder),
+                        Then::Snapshot(output) => self.take_snapshot(Some(output)),
                     }
                 }
                 None => match then {
                     Then::Record => self.toast(tr("Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.", "Choose a folder for your recordings to start recording.")),
                     Then::Export => self.toast(tr("Wähle einen Ordner für deine Aufnahmen, um zu exportieren.", "Choose a folder for your recordings to export.")),
+                    Then::Snapshot(_) => self.toast(tr("Wähle einen Ordner für deine Aufnahmen, um Snapshots zu sichern.", "Choose a folder for your recordings to save snapshots.")),
                     Then::Nothing | Then::Show => {}
                 },
             },

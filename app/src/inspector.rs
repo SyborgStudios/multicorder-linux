@@ -52,6 +52,33 @@ pub fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, it
     changed
 }
 
+/// The microphone of the person in a camera's picture (`CameraSettings::voice`): none, or one
+/// of the project's microphones. A microphone that is gone reads as none.
+pub fn voice_picker(ui: &mut egui::Ui, id: &str, project: &mc_model::Project, camera: Uuid, voice: &mut Option<Uuid>, width: f32) -> bool {
+    let mut changed = false;
+    let none = tr("Kein Mikrofon", "No Microphone");
+    let current = voice.filter(|v| project.kind(*v) == Some(NodeKind::Microphone));
+    let shown = current.and_then(|v| project.node(v)).map_or(none.to_string(), |n| n.name.clone());
+    egui::ComboBox::from_id_salt((id, camera)).selected_text(shown).width(width).truncate().show_ui(ui, |ui| {
+        if ui.selectable_label(current.is_none(), none).clicked() && current.is_some() {
+            *voice = None;
+            changed = true;
+        }
+        let microphones = project.voice_candidates();
+        if !microphones.is_empty() {
+            ui.separator();
+        }
+        for microphone in microphones {
+            let selected = current == Some(microphone.id);
+            if ui.selectable_label(selected, &microphone.name).clicked() && !selected {
+                *voice = Some(microphone.id);
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<DeviceRef>, list: &[DeviceRef], none_label: &str) -> bool {
     let mut changed = false;
     let current = value.as_ref().map(|d| d.name.clone()).unwrap_or_else(|| none_label.to_string());
@@ -213,6 +240,18 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                 app.check_sync(Some(id));
             }
             ui.label(egui::RichText::new(tr("Optional: misst, ob das Bild dieser Kamera und der Ton eines Mikrofons zusammenpassen.", "Optional: measures whether this camera's picture and a microphone's sound line up.")).font(theme::regular(10.5)).color(p.secondary));
+            ui.separator();
+            // The microphone of the person in this picture: Smart Cut shows whoever speaks
+            ui.label(egui::RichText::new(tr("Smart-Schnitt", "Smart Cut")).font(theme::semibold(11.0)).color(p.secondary));
+            changed |= labeled(ui, tr("Mikrofon", "Microphone"), |ui| voice_picker(ui, "camvoice", &app.project, id, &mut s.camera.voice, 150.0));
+            ui.label(
+                egui::RichText::new(tr(
+                    "Optional: das Mikrofon der Person in diesem Bild. Der Smart-Schnitt zeigt diese Kamera dann immer, wenn sie spricht.",
+                    "Optional: the microphone of the person in this picture. Smart Cut then shows this camera whenever they speak.",
+                ))
+                .font(theme::regular(10.5))
+                .color(p.secondary),
+            );
         }),
         NodeKind::Microphone => section(ui, tr("Mikrofon", "Microphone"), p, |ui| {
             if labeled(ui, tr("Gerät", "Device"), |ui| device_combo(ui, "mic", &mut s.microphone.device, &snap.devices.microphones, tr("Standard", "Default"))) {

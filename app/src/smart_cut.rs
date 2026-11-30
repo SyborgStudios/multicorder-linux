@@ -2,6 +2,11 @@
 //! Fenster, in dem gearbeitet wird, und wer spricht. Smart Cut ordnet Ausgaben danach an; während
 //! der Aufnahme wird es für den Schnitt mitgeschrieben.
 //!
+//! Who speaks: a guest by their own sound, a camera by the microphone linked to it (several
+//! people in one room: every microphone hears the others too, so the monitor tracks a leading
+//! voice – smoothed levels, and another voice only takes over when it is clearly louder), the
+//! other cameras by the rest of the output's sound.
+//!
 //! Linux: which window is in use is inferred from which captured window is changing while
 //! somebody is at keyboard or mouse (see `ActivityMonitor::follow_windows`) – Wayland tells a
 //! program neither which window has the focus nor which window a capture shows.
@@ -9,14 +14,17 @@
 use crate::app::App;
 use mc_engine::meters::{to_db, MeterKey};
 use mc_model::composition::LayoutPreset;
-use mc_model::smart_cut::{SmartCutChoice, Span, TakeActivity};
+use mc_model::smart_cut::{lead, SmartCutChoice, Span, TakeActivity, LEAD_MARGIN};
 use mc_model::{Media, NodeKind, Project, Uuid};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Sprache beginnt über diesem Pegel und endet nach einer Weile unter dem unteren.
-const SPEECH_ON: f32 = -40.0;
-const SPEECH_OFF: f32 = -46.0;
+const SPEECH_ON: f64 = -40.0;
+const SPEECH_OFF: f64 = -46.0;
+/// The levels that tell who is louder are smoothed over about this long (in power): syllables
+/// and short peaks don't decide.
+const LEVEL_SMOOTHING: f64 = 0.5;
 /// Eingabepausen kürzer als das werden nicht mitgeschrieben.
 const IDLE_THRESHOLD: f64 = 4.0;
 
@@ -34,6 +42,11 @@ pub struct ActivityMonitor {
     pub active_window_node: Option<Uuid>,
     /// Tonquellen, die gerade sprechen
     pub speaking: HashSet<Uuid>,
+    /// Of the voices (people's own sounds: linked microphones, guests), the one clearly speaking
+    pub leading_voice: Option<Uuid>,
+    /// Smoothed levels (dB) of the sounds, to tell who is louder
+    levels: HashMap<Uuid, f64>,
+    listened_at: Option<f64>,
     loud_since: HashMap<Uuid, f64>,
     quiet_since: HashMap<Uuid, f64>,
     /// Pictures each captured window had delivered at the last look
@@ -80,10 +93,26 @@ impl ActivityMonitor {
         }
     }
 
-    fn update(&mut self, captured: &HashMap<Uuid, u64>, sounds: &HashSet<Uuid>, levels: impl Fn(Uuid) -> f32, now: f64) {
+    /// `sounds`: what the outputs hear; `voices`: the sounds that are a person's own.
+    fn update(&mut self, captured: &HashMap<Uuid, u64>, sounds: &HashSet<Uuid>, voices: &HashSet<Uuid>, level: impl Fn(Uuid) -> f64, now: f64) {
         self.follow_windows(captured, seconds_since_input() < AT_WORK, now);
+        let all: HashSet<Uuid> = sounds.union(voices).copied().collect();
+        self.listen(&all, voices, level, now);
+    }
+
+    /// Who speaks, from the sounds' levels (`level`: dB now).
+    fn listen(&mut self, sounds: &HashSet<Uuid>, voices: &HashSet<Uuid>, level: impl Fn(Uuid) -> f64, now: f64) {
+        let elapsed = self.listened_at.map(|t| (now - t).clamp(0.0, 1.0)).unwrap_or(1.0);
+        self.listened_at = Some(now);
+        let weight = (elapsed / LEVEL_SMOOTHING).min(1.0);
         for id in sounds {
-            let level = levels(*id);
+            let power = 10f64.powf(level(*id).max(-120.0) / 10.0);
+            let smoothed = self.levels.get(id).map(|l| 10f64.powf(l / 10.0)).unwrap_or(power);
+            self.levels.insert(*id, 10.0 * (smoothed + (power - smoothed) * weight).max(1e-12).log10());
+        }
+        self.levels.retain(|id, _| sounds.contains(id));
+        for id in sounds {
+            let level = level(*id);
             if level > SPEECH_ON {
                 self.quiet_since.remove(id);
                 let since = *self.loud_since.entry(*id).or_insert(now);
@@ -99,6 +128,13 @@ impl ActivityMonitor {
             }
         }
         self.speaking.retain(|s| sounds.contains(s));
+        let talking: HashMap<Uuid, f64> = voices.iter().filter(|v| self.speaking.contains(v)).map(|v| (*v, self.levels.get(v).copied().unwrap_or(-120.0))).collect();
+        self.leading_voice = lead(self.leading_voice, &talking, LEAD_MARGIN);
+    }
+
+    /// The smoothed level of a sound in dB (`None`: not listened to).
+    pub fn level(&self, id: Uuid) -> Option<f64> {
+        self.levels.get(&id).copied()
     }
 }
 
@@ -114,6 +150,7 @@ pub struct TakeLogger {
     activity: Option<TakeActivity>,
     open_window: Option<(Uuid, f64)>,
     open_speech: HashMap<Uuid, f64>,
+    open_lead: Option<(Uuid, f64)>,
     open_idle: Option<f64>,
     last_time: f64,
 }
@@ -155,6 +192,12 @@ impl TakeLogger {
             }
             self.open_speech.remove(&id);
         }
+        if monitor.leading_voice != self.open_lead.map(|l| l.0) {
+            self.close_lead(now);
+            if let Some(voice) = monitor.leading_voice {
+                self.open_lead = Some((voice, now));
+            }
+        }
         let since_input = seconds_since_input();
         if since_input >= IDLE_THRESHOLD {
             if self.open_idle.is_none() {
@@ -182,11 +225,17 @@ impl TakeLogger {
                     a.names.insert(*id, n.name.clone());
                 }
             }
+            for p in &pictures {
+                if let Some(voice) = project.voice(*p) {
+                    a.voices.insert(*p, voice);
+                }
+            }
             a.pictures.insert(output.id, pictures);
             a.sounds.insert(output.id, sounds);
         }
         self.activity = Some(a);
         self.open_window = None;
+        self.open_lead = None;
         self.open_speech.clear();
         self.open_idle = None;
         self.last_time = 0.0;
@@ -201,9 +250,19 @@ impl TakeLogger {
         self.open_window = None;
     }
 
+    fn close_lead(&mut self, time: f64) {
+        if let (Some((source, start)), Some(a)) = (self.open_lead, &mut self.activity) {
+            if time > start {
+                a.lead.push(Span { source, start, end: time });
+            }
+        }
+        self.open_lead = None;
+    }
+
     fn finish(&mut self, project: &mut Project, discarded: bool) {
         let end = self.last_time;
         self.close_window(end);
+        self.close_lead(end);
         for (id, start) in std::mem::take(&mut self.open_speech) {
             if let Some(a) = &mut self.activity {
                 if end > start {
@@ -267,26 +326,22 @@ impl App {
         if automated.is_empty() && !recording && !self.director.logger.is_logging() {
             return;
         }
-        // Die Töne der Ausgaben (und Gäste über ihren eigenen Ton)
+        // Die Töne der Ausgaben – and people's own sounds: guests, the microphones linked to cameras
         let mut sounds = HashSet::new();
+        let mut voices = HashSet::new();
         for n in self.project.nodes.iter().filter(|n| n.kind.arranges_video() && (n.composition.automation.is_some() || recording)) {
             sounds.extend(self.project.inputs(n.id, Media::Audio));
-            for v in self.project.inputs(n.id, Media::Video) {
-                let s = self.project.picture_source(v);
-                if self.project.kind(s) == Some(NodeKind::Guest) {
-                    sounds.insert(s);
-                }
-            }
+            voices.extend(self.project.inputs(n.id, Media::Video).into_iter().filter_map(|v| self.project.voice(v)));
         }
         let captured = self.engine.captured_windows();
         let meters = self.engine.meters.clone();
         let now = self.director.epoch.elapsed().as_secs_f64();
-        self.director.monitor.update(&captured, &sounds, |id| to_db(meters.level(MeterKey::Source(id)).rms), now);
+        self.director.monitor.update(&captured, &sounds, &voices, |id| to_db(meters.level(MeterKey::Source(id)).rms) as f64, now);
         let take = self.engine.take_id().map(|t| (t, (!self.engine.is_paused()).then(|| self.engine.recording_time()).flatten()));
         let discarded = self.discarding.is_some();
-        let last = self.project.take_activity.last().map(|a| (a.take_id, a.windows.len(), a.speech.len()));
+        let last = self.project.take_activity.last().map(|a| (a.take_id, a.windows.len(), a.speech.len(), a.lead.len()));
         self.director.logger.tick(&mut self.project, take, &self.director.monitor, discarded);
-        if self.project.take_activity.last().map(|a| (a.take_id, a.windows.len(), a.speech.len())) != last {
+        if self.project.take_activity.last().map(|a| (a.take_id, a.windows.len(), a.speech.len(), a.lead.len())) != last {
             // Ein Take ist zu Ende: sein Protokoll mit dem Projekt sichern
             self.edited();
         }
@@ -315,29 +370,31 @@ impl App {
             if state.content.is_some_and(|c| !content.contains(&c)) {
                 state.content = None;
             }
-            // Wer spricht: ein Gast über seinen eigenen Ton, die Leute hier über den anderen Ton der Ausgabe
-            let local_speaking = self.project.inputs(id, Media::Audio).iter().any(|a| self.project.kind(*a) != Some(NodeKind::Guest) && monitor.speaking.contains(a));
+            // Who speaks: a guest by their own sound, a camera by its linked microphone, the other
+            // cameras by the rest of the output's sound (not the linked microphones).
+            let voice_of: HashMap<Uuid, Uuid> = people.iter().filter_map(|p| self.project.voice(*p).map(|v| (*p, v))).collect();
+            let linked: HashSet<Uuid> = voice_of.values().copied().collect();
+            let others_speaking = self.project.inputs(id, Media::Audio).iter().any(|input| {
+                if self.project.kind(*input) == Some(NodeKind::Guest) || !monitor.speaking.contains(input) {
+                    return false;
+                }
+                let origins = self.project.sound_origins(*input);
+                origins.is_empty() || !origins.is_subset(&linked)
+            });
             let speaking_people: Vec<Uuid> = people
                 .iter()
                 .copied()
-                .filter(|p| {
-                    let s = self.project.picture_source(*p);
-                    if self.project.kind(s) == Some(NodeKind::Guest) {
-                        monitor.speaking.contains(&s)
-                    } else {
-                        local_speaking
-                    }
+                .filter(|p| match voice_of.get(p) {
+                    Some(voice) => monitor.speaking.contains(voice),
+                    None => others_speaking,
                 })
                 .collect();
+            let leader = monitor.leading_voice.and_then(|voice| people.iter().copied().find(|p| voice_of.get(p) == Some(&voice)));
             if state.speaker.is_some_and(|s| !people.contains(&s)) {
                 state.speaker = None;
             }
-            if !state.speaker.is_some_and(|s| speaking_people.contains(&s)) {
-                if let Some(first) = speaking_people.first() {
-                    state.speaker = Some(*first);
-                }
-            }
-            let idle = automation.speaker_when_idle && since_input >= automation.idle_seconds && !monitor.speaking.is_empty();
+            state.speaker = SmartCutChoice::speaker(state.speaker, &speaking_people, leader, |p| voice_of.contains_key(&p));
+            let idle = automation.template.follows_window() && automation.speaker_when_idle && since_input >= automation.idle_seconds && !monitor.speaking.is_empty();
             let Some(choice) = SmartCutChoice::make(&automation, &content, &people, state.content, state.speaker, idle) else { continue };
             let c = &node.composition;
             let current = SmartCutChoice {
@@ -357,6 +414,19 @@ impl App {
         if changed {
             self.changed();
         }
+    }
+}
+
+impl App {
+    /// "Create Rough Cut": the scenes of the edit replaced by a cut along the logs of its takes,
+    /// with the template and times chosen in the sheet. The number of scenes (0: nothing to cut
+    /// by, nothing changed).
+    pub(crate) fn create_rough_cut(&mut self) -> usize {
+        let logs = self.project.take_activity.clone();
+        let automation = self.editor.smart_cut.clone();
+        let mut scenes = 0;
+        self.perform(mc_model::i18n::tr("Smart-Schnitt", "Smart Cut"), None, |tl| scenes = tl.smart_cut(&automation, &logs));
+        scenes
     }
 }
 
@@ -390,20 +460,25 @@ pub fn sheet(app: &mut App, ctx: &eframe::egui::Context, p: &crate::theme::Palet
         let a = &mut app.editor.smart_cut;
         egui::Grid::new("smart-cut-grid").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
             ui.label(egui::RichText::new(tr("Vorlage", "Template")).color(p.secondary));
-            let items: Vec<(AutomationTemplate, &str)> = AutomationTemplate::ALL.iter().map(|t| (*t, t.label())).collect();
             egui::ComboBox::from_id_salt("smart-cut-template").selected_text(a.template.label()).width(260.0).show_ui(ui, |ui| {
-                for (t, l) in &items {
-                    ui.selectable_value(&mut a.template, *t, *l);
+                for t in AutomationTemplate::window_templates() {
+                    ui.selectable_value(&mut a.template, t, t.label());
+                }
+                ui.separator();
+                for t in AutomationTemplate::speaker_templates() {
+                    ui.selectable_value(&mut a.template, t, t.label());
                 }
             });
             ui.end_row();
             ui.label(egui::RichText::new(tr("Jedes Bild", "Each Picture")).color(p.secondary));
             ui.add(egui::DragValue::new(&mut a.minimum_hold).range(1.0..=15.0).speed(0.1).fixed_decimals(0).custom_formatter(|v, _| if de { format!("mindestens {v:.0} s") } else { format!("at least {v:.0} s") }));
             ui.end_row();
-            ui.label("");
-            let idle = if de { format!("Sprecher groß, wo {:.0} s lang niemand getippt hat", a.idle_seconds) } else { format!("Speaker big where nobody typed for {:.0} s", a.idle_seconds) };
-            ui.checkbox(&mut a.speaker_when_idle, idle);
-            ui.end_row();
+            if a.template.follows_window() {
+                ui.label("");
+                let idle = if de { format!("Sprecher groß, wo {:.0} s lang niemand getippt hat", a.idle_seconds) } else { format!("Speaker big where nobody typed for {:.0} s", a.idle_seconds) };
+                ui.checkbox(&mut a.speaker_when_idle, idle);
+                ui.end_row();
+            }
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -434,10 +509,7 @@ pub fn sheet(app: &mut App, ctx: &eframe::egui::Context, p: &crate::theme::Palet
         app.editor.smart_cut_open = false;
     }
     if create {
-        let logs = app.project.take_activity.clone();
-        let automation = app.editor.smart_cut.clone();
-        let mut scenes = 0;
-        app.perform(tr("Smart-Schnitt", "Smart Cut"), None, |tl| scenes = tl.smart_cut(&automation, &logs));
+        let scenes = app.create_rough_cut();
         if scenes == 0 {
             app.editor.show(tr("Smart-Schnitt hat in diesen Aufnahmen nichts gefunden, wonach er schneiden kann.", "Smart Cut found nothing to cut by in these recordings."));
         } else {
@@ -478,6 +550,98 @@ mod tests {
             t += 0.25;
         }
         assert_eq!(m.active_window_node, Some(b));
+    }
+
+    /// Mac: `testTheMonitorFollowsTheMicrophoneOfWhoeverSpeaks`.
+    #[test]
+    fn the_monitor_follows_the_microphone_of_whoever_speaks() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let both: HashSet<Uuid> = [a, b].into();
+        let mut m = ActivityMonitor::default();
+        let mut now = 100.0;
+        let mut run = |m: &mut ActivityMonitor, seconds: f64, level_a: f64, level_b: f64| {
+            for _ in 0..(seconds * 4.0) as usize {
+                now += 0.25;
+                m.listen(&both, &both, |id| if id == a { level_a } else { level_b }, now);
+            }
+        };
+        run(&mut m, 1.0, -80.0, -80.0);
+        assert_eq!(m.leading_voice, None);
+        // A speaks; B's microphone, a metre away, hears them 10 dB more quietly
+        run(&mut m, 2.0, -22.0, -32.0);
+        assert_eq!(m.speaking, both, "both microphones hear speech");
+        assert_eq!(m.leading_voice, Some(a));
+        // B answers, A's microphone hears B
+        run(&mut m, 2.0, -33.0, -21.0);
+        assert_eq!(m.leading_voice, Some(b));
+        // One syllable from A's side, 7 dB louder than B for a quarter of a second, does not take
+        // the picture away: the levels compared are smoothed over half a second
+        run(&mut m, 0.25, -14.0, -21.0);
+        assert_eq!(m.leading_voice, Some(b), "smoothed: {:?} against {:?}", m.level(a), m.level(b));
+        run(&mut m, 1.0, -33.0, -21.0);
+        // Silence: nobody leads
+        run(&mut m, 2.0, -70.0, -70.0);
+        assert_eq!(m.leading_voice, None);
+        // A sound that is nobody's own never leads, however loud
+        let music = Uuid::new_v4();
+        let all: HashSet<Uuid> = [a, b, music].into();
+        for i in 0..8 {
+            m.listen(&all, &both, |id| if id == music { -10.0 } else { -70.0 }, now + 1.0 + i as f64 * 0.25);
+        }
+        assert!(m.speaking.contains(&music));
+        assert_eq!(m.leading_voice, None);
+    }
+
+    /// The take's log says who led when, and which picture belongs to which microphone – what
+    /// "Smart Cut …" in the edit cuts by.
+    #[test]
+    fn the_log_of_a_take_names_the_leading_voice() {
+        use mc_model::NodeKind as K;
+        let mut p = Project::new("t");
+        let [camera_a, camera_b] = [0, 1].map(|_| p.add_node(K::Camera, None, [0.0, 0.0]));
+        let [mic_a, mic_b] = [0, 1].map(|_| p.add_node(K::Microphone, None, [0.0, 0.0]));
+        let [file_a, file_b] = [0, 1].map(|_| p.add_node(K::FileRecorder, None, [0.0, 0.0]));
+        let effect = p.add_node(K::FilterEffect, None, [0.0, 0.0]);
+        p.connect(camera_a, effect, Media::Video).unwrap();
+        p.connect(effect, file_a, Media::Video).unwrap();
+        p.connect(camera_b, file_b, Media::Video).unwrap();
+        for file in [file_a, file_b] {
+            p.connect(mic_a, file, Media::Audio).unwrap();
+            p.connect(mic_b, file, Media::Audio).unwrap();
+        }
+        p.node_mut(camera_a).unwrap().settings.camera.voice = Some(mic_a);
+        p.node_mut(camera_b).unwrap().settings.camera.voice = Some(mic_b);
+
+        let take = Uuid::new_v4();
+        let mut logger = TakeLogger::default();
+        let mut m = ActivityMonitor::default();
+        let at = |logger: &mut TakeLogger, p: &mut Project, m: &ActivityMonitor, time: f64| logger.tick(p, Some((take, Some(time))), m, false);
+        at(&mut logger, &mut p, &m, 0.0);
+        m.leading_voice = Some(mic_a);
+        at(&mut logger, &mut p, &m, 1.0);
+        at(&mut logger, &mut p, &m, 4.0);
+        m.leading_voice = Some(mic_b);
+        at(&mut logger, &mut p, &m, 6.0);
+        m.leading_voice = None;
+        at(&mut logger, &mut p, &m, 9.0);
+        m.leading_voice = Some(mic_a);
+        at(&mut logger, &mut p, &m, 10.0);
+        at(&mut logger, &mut p, &m, 12.5);
+        // the recording ends
+        logger.tick(&mut p, None, &m, false);
+        let log = p.take_activity.last().expect("the take's log is with the project");
+        assert_eq!(log.take_id, take);
+        let lead: Vec<(Uuid, f64, f64)> = log.lead.iter().map(|s| (s.source, s.start, s.end)).collect();
+        assert_eq!(lead, vec![(mic_a, 1.0, 6.0), (mic_b, 6.0, 9.0), (mic_a, 10.0, 12.5)]);
+        // (the camera behind an effect is named by itself, as the pictures are)
+        assert_eq!(log.voices, HashMap::from([(camera_a, mic_a), (camera_b, mic_b)]));
+        assert_eq!(log.pictures[&file_a], vec![camera_a]);
+        // A take thrown away leaves nothing
+        let other = Uuid::new_v4();
+        logger.tick(&mut p, Some((other, Some(0.0))), &m, false);
+        logger.tick(&mut p, Some((other, Some(2.0))), &m, false);
+        logger.tick(&mut p, None, &m, true);
+        assert_eq!(p.take_activity.len(), 1);
     }
 
     #[test]

@@ -25,27 +25,61 @@ impl SmartCutChoice {
         }
         let speaker = speaker.or(people.first().copied());
         let window = active_content.or(content.first().copied());
-        let choice = |preset, primary, visible: &[Uuid]| Some(SmartCutChoice { preset, primary: Some(primary), visible: visible.iter().copied().collect() });
+        let everyone = matches!(automation.template, AutomationTemplate::WindowWithEveryone | AutomationTemplate::SpeakerWithEveryone);
+        // `shown` big: alone, or with every other picture small
+        let big = |shown: Uuid| {
+            if everyone && all.len() > 1 {
+                SmartCutChoice { preset: LayoutPreset::Presenter, primary: Some(shown), visible: all.clone() }
+            } else {
+                SmartCutChoice { preset: LayoutPreset::Single, primary: Some(shown), visible: HashSet::from([shown]) }
+            }
+        };
+        if !automation.template.follows_window() {
+            // Whoever speaks; the window in use only when there is nobody to show
+            return speaker.or(window).map(big);
+        }
         // Niemand arbeitet an etwas (oder es gibt gar kein Fenster): der Sprecher groß
         if idle || window.is_none() {
             if let Some(s) = speaker {
-                if automation.template == AutomationTemplate::WindowWithEveryone && all.len() > 1 {
-                    return Some(SmartCutChoice { preset: LayoutPreset::Presenter, primary: Some(s), visible: all });
-                }
-                return choice(LayoutPreset::Single, s, &[s]);
+                return Some(big(s));
             }
         }
         let window = window?;
-        match automation.template {
-            AutomationTemplate::WindowWithSpeaker => match speaker {
-                Some(s) => choice(LayoutPreset::PictureInPicture, window, &[window, s]),
-                None => choice(LayoutPreset::Single, window, &[window]),
-            },
-            AutomationTemplate::WindowWithEveryone => {
-                Some(SmartCutChoice { preset: if all.len() > 1 { LayoutPreset::Presenter } else { LayoutPreset::Single }, primary: Some(window), visible: all })
-            }
-            AutomationTemplate::WindowOnly => choice(LayoutPreset::Single, window, &[window]),
+        match (automation.template, speaker) {
+            (AutomationTemplate::WindowWithSpeaker, Some(s)) => Some(SmartCutChoice { preset: LayoutPreset::PictureInPicture, primary: Some(window), visible: HashSet::from([window, s]) }),
+            (AutomationTemplate::WindowWithSpeaker, None) => Some(SmartCutChoice { preset: LayoutPreset::Single, primary: Some(window), visible: HashSet::from([window]) }),
+            _ => Some(big(window)),
         }
+    }
+
+    /// Who is shown as the speaker next. `speaking`: the people speaking now (in the output's
+    /// order); `leader`: the one whose own voice leads (see `lead`); `has_voice`: whether a person
+    /// has a voice of their own. Someone speaking keeps the picture while they go on – a person
+    /// with a voice of their own only until another one leads. Nobody speaking: the last one stays.
+    pub fn speaker(current: Option<Uuid>, speaking: &[Uuid], leader: Option<Uuid>, has_voice: impl Fn(Uuid) -> bool) -> Option<Uuid> {
+        if let Some(c) = current {
+            if speaking.contains(&c) && (!has_voice(c) || leader.is_none() || leader == Some(c)) {
+                return current;
+            }
+        }
+        leader.or(speaking.first().copied()).or(current)
+    }
+}
+
+/// Another voice takes the lead from one still speaking when it is this much louder (dB): a
+/// microphone hears the person next to it too, but more quietly.
+pub const LEAD_MARGIN: f64 = 6.0;
+
+/// The voice leading now: the one already leading while it speaks – unless another is clearly
+/// louder – else the loudest of those speaking (`None`: nobody speaks). `talking`: the voices
+/// speaking, with their smoothed levels in dB.
+pub fn lead(current: Option<Uuid>, talking: &HashMap<Uuid, f64>, margin: f64) -> Option<Uuid> {
+    // (ties go to the same voice every time: by its id)
+    let loudest = talking.iter().max_by(|a, b| a.1.total_cmp(b.1).then_with(|| a.0.cmp(b.0))).map(|(id, level)| (*id, *level));
+    let Some((current, level)) = current.and_then(|c| talking.get(&c).map(|l| (c, *l))) else { return loudest.map(|l| l.0) };
+    match loudest {
+        Some((id, loud)) if id != current && loud >= level + margin => Some(id),
+        _ => Some(current),
     }
 }
 
@@ -67,6 +101,9 @@ pub struct TakeActivity {
     pub windows: Vec<Span>,
     /// Tonquellen, die sprechen (Mikrofone, Effekte darauf, Gäste)
     pub speech: Vec<Span>,
+    /// Of the voices (see `voices`), the one clearly speaking – one at a time: a microphone also
+    /// hears the person next to it, more quietly.
+    pub lead: Vec<Span>,
     /// Strecken ohne Tastatur- oder Mauseingabe (source: der Take)
     pub idle: Vec<Span>,
     /// Bildquellen, die Inhalt zeigen (Bildschirme, Fenster) statt Personen
@@ -77,6 +114,8 @@ pub struct TakeActivity {
     pub sounds: HashMap<Uuid, Vec<Uuid>>,
     /// Namen der Nodes zu der Zeit
     pub names: HashMap<Uuid, String>,
+    /// Pictures of people with a sound of their own: a camera's linked microphone, a guest.
+    pub voices: HashMap<Uuid, Uuid>,
 }
 
 impl TakeActivity {
@@ -164,8 +203,13 @@ impl EditTimeline {
             // Eine Datei mit einem Fenster oder Bildschirm darin zählt als Inhalt
             let content = pictures.iter().any(|p| log.content.contains(p));
             is_content |= content;
+            // People with a voice of their own speak when it leads; the others whenever their
+            // file's sound has speech in it.
+            let voices: HashSet<Uuid> = pictures.iter().filter_map(|p| log.voices.get(p).copied()).collect();
             let spans = if content {
                 TakeActivity::spans(&log.windows, &pictures.iter().copied().collect())
+            } else if !voices.is_empty() {
+                TakeActivity::spans(&log.lead, &voices)
             } else {
                 TakeActivity::spans(&log.speech, &log.sounds.get(&output).cloned().unwrap_or_default().into_iter().collect())
             };

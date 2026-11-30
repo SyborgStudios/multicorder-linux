@@ -708,7 +708,12 @@ fn subtitle(app: &App, n: &mc_model::Node) -> String {
         return tr("Aus", "Off").to_string();
     }
     match n.kind {
-        NodeKind::Camera => n.settings.camera.device.as_ref().map(|_| n.kind.label().to_string()).unwrap_or_else(|| tr("Keine Kamera gewählt", "No camera selected").into()),
+        NodeKind::Camera => match (&n.settings.camera.device, app.project.voice(n.id).and_then(|v| app.project.node(v))) {
+            (None, _) => tr("Keine Kamera gewählt", "No camera selected").into(),
+            // Its microphone for Smart Cut, if it has one
+            (Some(_), Some(microphone)) => tr("Mikrofon: {}", "Microphone: {}").replace("{}", &microphone.name),
+            (Some(_), None) => n.kind.label().to_string(),
+        },
         NodeKind::VoiceCleanup => {
             let s = &n.settings.voice_cleanup;
             let level = match s.noise_removal {

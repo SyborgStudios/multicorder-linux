@@ -44,6 +44,15 @@ impl Rect {
     pub fn approx_eq(&self, o: &Rect) -> bool {
         (self.x - o.x).abs() < 1e-9 && (self.y - o.y).abs() < 1e-9 && (self.w - o.w).abs() < 1e-9 && (self.h - o.h).abs() < 1e-9
     }
+    /// A layer's frame (0…1) as drawn on a picture that is shown mirrored or not (the live
+    /// panel's preview of a virtual camera; the composition itself is never mirrored).
+    pub fn on_screen(&self, mirrored: bool) -> Rect {
+        if mirrored {
+            Rect::new(1.0 - self.max_x(), self.y, self.w, self.h)
+        } else {
+            *self
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -426,17 +435,44 @@ pub enum AutomationTemplate {
     WindowWithEveryone,
     /// Nur das aktive Fenster
     WindowOnly,
+    /// Whoever speaks, alone – windows only when there is nobody to show
+    SpeakerOnly,
+    /// Whoever speaks big, every other picture small beside them
+    SpeakerWithEveryone,
 }
 
 impl AutomationTemplate {
-    pub const ALL: [AutomationTemplate; 3] = [AutomationTemplate::WindowWithSpeaker, AutomationTemplate::WindowWithEveryone, AutomationTemplate::WindowOnly];
+    pub const ALL: [AutomationTemplate; 5] = [
+        AutomationTemplate::WindowWithSpeaker,
+        AutomationTemplate::WindowWithEveryone,
+        AutomationTemplate::WindowOnly,
+        AutomationTemplate::SpeakerOnly,
+        AutomationTemplate::SpeakerWithEveryone,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             AutomationTemplate::WindowWithSpeaker => tr("Aktives Fenster groß, Sprecher klein", "Active Window Big, Speaker Small"),
             AutomationTemplate::WindowWithEveryone => tr("Aktives Fenster groß, alles andere klein", "Active Window Big, Everything Else Small"),
             AutomationTemplate::WindowOnly => tr("Nur das aktive Fenster", "Only the Active Window"),
+            AutomationTemplate::SpeakerOnly => tr("Nur wer gerade spricht", "Only Whoever Speaks"),
+            AutomationTemplate::SpeakerWithEveryone => tr("Wer spricht groß, alle anderen klein", "Whoever Speaks Big, Everyone Else Small"),
         }
+    }
+
+    /// The window in use leads (else: whoever speaks).
+    pub fn follows_window(self) -> bool {
+        matches!(self, AutomationTemplate::WindowWithSpeaker | AutomationTemplate::WindowWithEveryone | AutomationTemplate::WindowOnly)
+    }
+
+    /// The templates that follow the window in use, in the order of the menu …
+    pub fn window_templates() -> Vec<AutomationTemplate> {
+        Self::ALL.into_iter().filter(|t| t.follows_window()).collect()
+    }
+
+    /// … and those that follow whoever speaks.
+    pub fn speaker_templates() -> Vec<AutomationTemplate> {
+        Self::ALL.into_iter().filter(|t| !t.follows_window()).collect()
     }
 }
 
@@ -447,7 +483,8 @@ pub struct LayoutAutomation {
     pub template: AutomationTemplate,
     /// Ein Bild bleibt mindestens so lange, bevor das nächste kommt (kein Flackern)
     pub minimum_hold: f64,
-    /// Nach so langer Zeit ohne Tastatur oder Maus wird der Sprecher groß gezeigt
+    /// Nach so langer Zeit ohne Tastatur oder Maus wird der Sprecher groß gezeigt (templates that
+    /// follow the window)
     pub speaker_when_idle: bool,
     pub idle_seconds: f64,
 }
@@ -712,7 +749,12 @@ impl CompositionModel {
     }
 
     pub fn hide(&mut self, id: Uuid) {
-        self.update_layer(id, |l| l.is_visible = false);
+        self.set_visible(id, false);
+    }
+
+    /// Hide a picture, or bring a hidden one back where it was.
+    pub fn set_visible(&mut self, id: Uuid, visible: bool) {
+        self.update_layer(id, |l| l.is_visible = visible);
         self.animation_token += 1;
     }
 
