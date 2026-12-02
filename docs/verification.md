@@ -19,6 +19,14 @@ beeps' onsets are read from the finished file.
 the engine, 18 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
+On 2 December, on the code of release 0.4.0, every test tool of `tools/` ran once more, one
+after the other on the throwaway desktop – 324 checks, all pass: screen capture 18, file
+dialogs 49 and 11 with the real GTK dialog, the live panel 55, Smart Cut by microphone 24,
+Check Sync 13, joining a take, normalizing and new projects 63, the walk through the interface
+91 – and the format run, 13 of 13. The first such run that day had two failures, neither in
+the app's doing: see "What testing changed" (the empty line of Check Sync's result; a test that
+expected a wording the build under test did not have yet).
+
 ### Recording
 
 | | Result |
@@ -626,13 +634,14 @@ pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive
 
 ### Flatpak
 
-**A bundle built from the code of 2 December** (not a release: it still calls itself 0.3.0;
-kept as `dist/multicorder-dev.flatpak`), installed into a new, empty Flatpak installation and
-run there by `tools/flatpak-test.sh`, which has a part for what came that day – 68 checks, all
-pass, four minutes. Everything the rig did on 0.3.0 (below) holds: the selftest at 180 of 180
-pictures and +0…+1 ms, the first recording into a folder that is asked for, snapshots, the
-dialogs, a screen, the virtual camera and microphone. New, inside the sandbox, where the
-recordings folder is the document portal's:
+**The bundle of release 0.4.0** (2 December, built from the commit the release is tagged at),
+installed into a new, empty Flatpak installation and run there by `tools/flatpak-test.sh`,
+which has a part for what is new in this version – 68 checks, all pass, four minutes. (A
+bundle built from the same code before the version was set had passed the same 68 an hour
+earlier.) Everything the rig did on 0.3.0 (below) holds: the bundle names its version, the
+selftest is at 180 of 180 pictures and +0…+1 ms, the first recording goes into a folder that is
+asked for, snapshots, the dialogs, a screen, the virtual camera and microphone. New, inside
+the sandbox, where the recordings folder is the document portal's:
 
 - a file output added 3.6 s into a take and wired to tone and picture writes its files into
   the project's folder outside the sandbox – an M4A for the moment it had sound only, then a

@@ -399,7 +399,8 @@ its own, so that your projects and settings are neither read nor written (it may
 Multicorder is open). The selftest; a first recording of two files at once into a folder that
 is asked for and lies outside the sandbox; snapshots, also by the global shortcut; Save As, Open
 and Import; a screen through the share dialog; the virtual camera and microphone seen from
-outside (needs the bundle installed, `ffprobe`, `pw-cli` and `pactl`):
+outside; an output that joins a running take, "Normalize Audio" and a new project with its
+folder (needs the bundle installed, `ffprobe`, `pw-cli` and `pactl`):
 
 ```sh
 flatpak install --user dist/multicorder.flatpak
