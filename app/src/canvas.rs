@@ -974,7 +974,7 @@ fn empty_state(app: &mut App, ui: &mut egui::Ui, rect: Rect, p: &Palette) {
         });
     });
     if let Some(t) = chosen {
-        app.apply_template(t);
+        app.build_template(t);
     }
 }
 

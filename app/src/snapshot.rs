@@ -39,6 +39,12 @@ impl Snapshots {
     pub fn is_saving(&self) -> bool {
         !self.pending.is_empty()
     }
+
+    /// Another project is open: the notice belonged to the one before.
+    pub fn forget(&mut self) {
+        self.flash = None;
+        self.notice = None;
+    }
 }
 
 impl App {

@@ -8,6 +8,12 @@ use eframe::egui::{self, Color32, Vec2};
 use mc_model::composition::LayoutPreset;
 use mc_model::i18n::tr;
 
+/// The width of what the Mini Control shows, and the margin around it (as on the Mac). The
+/// transport row – five buttons and the time – needs about 335 points; narrower, it was pushed
+/// over the window's edge.
+const CONTENT_WIDTH: f32 = 344.0;
+const MARGIN: f32 = 16.0;
+
 impl App {
     /// Ausgabe, die Mini-Steuerung und Kürzel steuern: die im Live-Bereich gewählte, sonst die erste.
     pub(crate) fn controlled_output(&self) -> Option<mc_model::Uuid> {
@@ -68,7 +74,7 @@ impl App {
         let builder = egui::ViewportBuilder::default()
             .with_title(tr("Multicorder – Mini-Steuerung", "Multicorder – Mini Control"))
             .with_app_id(crate::APP_ID)
-            .with_inner_size([360.0, 300.0])
+            .with_inner_size([CONTENT_WIDTH + 2.0 * MARGIN, 322.0])
             .with_always_on_top()
             .with_resizable(false);
         let rs = frame.wgpu_render_state().cloned();
@@ -77,14 +83,14 @@ impl App {
             if ctx.input(|i| i.viewport().close_requested()) {
                 self.show_compact = false;
             }
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.window).inner_margin(10.0)).show(ctx, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.window).inner_margin(MARGIN)).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     self.transport(ui, &p);
                 });
                 ui.add_space(6.0);
                 let out = self.controlled_output();
-                // Vorschau des Programms
-                let avail = Vec2::new(ui.available_width(), 160.0);
+                // Vorschau des Programms: 16:9 across the width of the content
+                let avail = Vec2::new(ui.available_width(), (ui.available_width() * 9.0 / 16.0).round());
                 let (rect, _) = ui.allocate_exact_size(avail, egui::Sense::hover());
                 ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
                 if let (Some(o), Some(rs)) = (out, rs.as_ref()) {
@@ -143,7 +149,7 @@ impl App {
                         ("Strg+Alt+.", tr("Take verwerfen", "Discard the take")),
                         ("Strg+Alt+S", tr("Snapshot des Programmbilds", "Snapshot of the program picture")),
                         ("Strg+S", tr("Projekt sichern", "Save Project")),
-                        ("Strg+E", tr("Exportieren", "Export")),
+                        ("Strg+E", tr("Schnitt rendern", "Render the edit")),
                     ],
                 ),
                 (

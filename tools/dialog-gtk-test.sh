@@ -40,7 +40,7 @@ print("address:" + found[-1] if found else "class:xdg-desktop-portal-gtk")'
 press() { hyprctl dispatch "hl.dsp.send_shortcut({ mods = \"$1\", key = \"$2\", window = \"$(dialog)\" })" > /dev/null 2>&1; }
 
 mkdir -p "$SANDBOX/takes"
-timeout 90 "$app" --demo --script "dialogs on; wait 2; click 225 49; idle; wait 4; status; click 300 49; idle; cut; quit" > "$SANDBOX/app.out" 2>&1 &
+timeout 90 "$app" --demo --script "dialogs on; wait 2; click 453 49; idle; wait 4; status; click 529 49; idle; cut; quit" > "$SANDBOX/app.out" 2>&1 &
 pid=$!
 for _ in $(seq 40); do dialog_open && break; sleep 0.25; done
 if dialog_open; then echo "ok    the desktop's own dialog opens"; else echo "FAIL  the desktop's own dialog opens"; failures=$((failures + 1)); fi
@@ -71,7 +71,7 @@ check "the take is in that folder" "$out" "take: $SANDBOX/takes/Example/Recordin
 # folder taken in its place (the app once took that for a desktop without dialogs). The folder
 # chosen above is forgotten first.
 rm -f "$SANDBOX/config/multicorder/settings.json"
-timeout 60 "$app" --demo --script "dialogs on; wait 2; click 225 49; wait 9; status; quit" > "$SANDBOX/app.out" 2>&1 &
+timeout 60 "$app" --demo --script "dialogs on; wait 2; click 453 49; wait 9; status; quit" > "$SANDBOX/app.out" 2>&1 &
 pid=$!
 for _ in $(seq 40); do dialog_open && break; sleep 0.25; done
 sleep 2

@@ -2,6 +2,7 @@
 //! Rückgängig – jede Änderung geht über `perform`, damit sie sich rückgängig machen lässt.
 
 mod media_cache;
+pub mod normalize;
 mod panels;
 mod timeline;
 
@@ -163,7 +164,8 @@ pub struct EditorState {
     clipboard: Vec<EditClip>,
     /// Die Anordnung einer Szene, kopiert, um sie einer anderen zu geben
     pub copied_arrangement: Option<mc_model::CompositionModel>,
-    pub notice: Option<(String, Instant)>,
+    /// The notice at the bottom of the edit: its text, since when, for how long (seconds)
+    pub notice: Option<(String, Instant, f32)>,
     importing: Vec<Receiver<ImportResult>>,
     pub media: MediaCache,
     pub zoom_fit_pending: bool,
@@ -171,6 +173,8 @@ pub struct EditorState {
     /// Schnitt → „Smart-Schnitt …“: offen, und die Einstellungen für den Vorschnitt
     pub smart_cut_open: bool,
     pub smart_cut: mc_model::composition::LayoutAutomation,
+    /// Edit → "Normalize Audio …"
+    pub normalize: normalize::NormalizeState,
     /// Untertitel aus Sprache: laufende Erkennung, Sprache, letzter Fehler
     pub captions: Option<(std::sync::Arc<mc_engine::transcription::TranscriptionProgress>, Receiver<Result<Vec<mc_model::captions::TimedWord>, String>>)>,
     pub caption_language: String,
@@ -228,6 +232,7 @@ impl Default for EditorState {
             export: Default::default(),
             smart_cut_open: false,
             smart_cut: Default::default(),
+            normalize: Default::default(),
             captions: None,
             caption_language: if mc_model::i18n::lang() == mc_model::i18n::Lang::De { "de".into() } else { "en".into() },
             caption_error: None,
@@ -335,7 +340,12 @@ impl EditorState {
     }
 
     pub fn show(&mut self, text: impl Into<String>) {
-        self.notice = Some((text.into(), Instant::now()));
+        self.show_for(text, 4.0);
+    }
+
+    /// A notice that stays for `seconds` (longer sentences take longer to read).
+    pub fn show_for(&mut self, text: impl Into<String>, seconds: f32) {
+        self.notice = Some((text.into(), Instant::now(), seconds));
     }
 
     pub fn marked_range(&self) -> Option<(EditTime, EditTime)> {
@@ -885,6 +895,7 @@ impl App {
                 let Ok(mut item) = mc_engine::media::probe(&r.path) else { continue };
                 item.name = r.output_name.clone();
                 item.take_id = Some(take);
+                item.take_offset = mc_model::edit::ticks(r.take_offset);
                 item.output_id = Some(r.output);
                 if item.audio_tracks.len() == r.audio_track_sources.len() {
                     for (i, t) in item.audio_tracks.iter_mut().enumerate() {
@@ -971,6 +982,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame, p: &Palet
     }
     app.poll_imports();
     app.poll_captions();
+    app.poll_normalize();
     // Spieler mit dem gezeigten Stand füttern (beim Ziehen die Vorschau)
     let shown = app.shown_edit().clone();
     if let Some(pl) = &app.editor.player {
@@ -1013,8 +1025,8 @@ pub fn show(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame, p: &Palet
         .show(ctx, |ui| timeline::show(app, ui, p));
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas)).show(ctx, |ui| panels::viewer(app, ui, p, frame));
     // Hinweis unten
-    if let Some((text, at)) = app.editor.notice.clone() {
-        if at.elapsed().as_secs_f32() > 4.0 {
+    if let Some((text, at, seconds)) = app.editor.notice.clone() {
+        if at.elapsed().as_secs_f32() > seconds {
             app.editor.notice = None;
         } else {
             let screen = ctx.screen_rect();
@@ -1024,6 +1036,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, frame: &eframe::Frame, p: &Palet
                 .order(egui::Order::Foreground)
                 .show(ctx, |ui| {
                     egui::Frame::new().fill(p.card).corner_radius(20.0).stroke(egui::Stroke::new(1.0_f32, p.primary(0.1))).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                        ui.set_max_width((screen.width() - 120.0).clamp(240.0, 760.0));
                         ui.label(text);
                     });
                 });

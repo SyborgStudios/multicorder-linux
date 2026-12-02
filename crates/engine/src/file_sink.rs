@@ -39,6 +39,9 @@ pub struct RecordingResult {
     pub audio_track_sources: Vec<Vec<Uuid>>,
     /// Je Tonspur: spielt sie im Schnitt (getrennte Spuren neben der Mischung nicht)
     pub audio_track_enabled: Vec<bool>,
+    /// Seconds into the take where the file begins: 0, or later for an output that joined the
+    /// take while it was running (the edit puts the file there).
+    pub take_offset: f64,
 }
 
 pub struct FileSink {
@@ -62,6 +65,10 @@ pub struct FileSink {
     pool: Arc<ReadbackPool>,
     error: Mutex<Option<String>>,
     max_time: Mutex<f64>,
+    /// Take time at which the file begins (later than 0 when its output joined the take)
+    start_time: Mutex<f64>,
+    /// Take time after which nothing more is written (the output goes on in a new file)
+    end_time: Mutex<Option<f64>>,
 }
 
 /// Pictures that may be on their way at once (8 MB each at 1080p); if the writer does not keep
@@ -229,7 +236,34 @@ impl FileSink {
             pool,
             error: Mutex::new(None),
             max_time: Mutex::new(0.0),
+            start_time: Mutex::new(0.0),
+            end_time: Mutex::new(None),
         })
+    }
+
+    /// The file begins `offset` seconds into the take: that is its time 0, nothing empty before
+    /// it. Set before the file is attached to its output.
+    pub fn begin_at(&self, offset: f64) {
+        *self.start_time.lock() = offset.max(0.0);
+    }
+
+    /// Takes nothing after `time` (seconds into the take) – there its output goes on in a new
+    /// file, so that the two meet exactly. Sound up to then still arrives a moment later.
+    pub fn end_at(&self, time: f64) {
+        *self.end_time.lock() = Some(time);
+    }
+
+    pub fn has_video(&self) -> bool {
+        self.video.is_some()
+    }
+
+    pub fn has_audio(&self) -> bool {
+        !self.audio.is_empty()
+    }
+
+    /// Seconds into the take at which the file begins.
+    pub fn take_offset(&self) -> f64 {
+        *self.start_time.lock()
     }
 
     fn note_time(&self, t: f64) {
@@ -280,6 +314,7 @@ impl FileSink {
                 let has_mix = self.audio.iter().any(|(id, _)| id.is_none());
                 self.audio.iter().map(|(id, _)| id.is_none() || !has_mix).collect()
             },
+            take_offset: self.take_offset(),
         }
     }
 
@@ -299,6 +334,12 @@ impl Sink for FileSink {
     fn video(&self, gpu: &Gpu, texture: &Arc<wgpu::Texture>, time: f64) {
         let Some(v) = &self.video else { return };
         let Some(rel) = self.session.relative_time(time) else { return };
+        // A file that joined the take begins there; one whose output went on in a new file ends
+        let begin = self.take_offset();
+        if rel < begin || self.end_time.lock().is_some_and(|end| rel >= end) {
+            return;
+        }
+        let rel = rel - begin;
         let mut pts = (rel * 1e9) as u64;
         {
             let mut last = self.last_video.lock();
@@ -343,6 +384,18 @@ impl Sink for FileSink {
         let t = crate::clock::index_to_seconds(index);
         let d = BLOCK as f64 / 48_000.0;
         let Some((off, len, rel)) = self.session.recordable_segment(t, d) else { return };
+        // Sound is mixed a little behind real time: a file that joins the take would first get
+        // sound from just before its beginning – that is left out rather than shifting the file.
+        let begin = self.take_offset();
+        let skipped = (begin - rel).max(0.0);
+        let (off, mut len, rel) = (off + skipped, len - skipped, rel + skipped);
+        if let Some(end) = *self.end_time.lock() {
+            len = len.min(end - rel);
+        }
+        if len <= 0.0 {
+            return;
+        }
+        let rel = rel - begin;
         let from = ((off * 48_000.0).round() as usize).min(BLOCK);
         let count = ((len * 48_000.0).round() as usize).min(BLOCK - from);
         if count == 0 {

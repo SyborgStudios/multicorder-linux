@@ -38,14 +38,62 @@ pub struct Engine {
     vmic: Option<crate::vmic::VirtualMicrophone>,
     /// It could not be offered: what went wrong, and when – tried again after a pause
     vmic_failed: Option<(String, std::time::Instant)>,
+    /// Things to tell the user (an output could not join the take, say); the interface collects them.
+    pub notices: Vec<String>,
 }
 
 struct Recording {
     session: Arc<crate::session::RecordingSession>,
-    sinks: Vec<Arc<crate::file_sink::FileSink>>,
+    /// The file being written, per output
+    sinks: Vec<(Uuid, Arc<crate::file_sink::FileSink>)>,
     streams: Vec<(Uuid, Arc<crate::stream_sink::StreamSink>)>,
     max_latency: f64,
     errors: Vec<String>,
+    /// The project folder of this take – also for outputs that join it on the way
+    folder_name: String,
+    /// Outputs whose file could not be started in this take (not tried again until the next one)
+    failed: std::collections::HashSet<Uuid>,
+    /// Files closed while the take went on (an output removed, or one that got picture or sound
+    /// its file had no track for); reported with the others when the take ends.
+    closing: Vec<std::thread::JoinHandle<crate::file_sink::RecordingResult>>,
+}
+
+/// Sets up the file of a file output in `base` – ready, but not attached to the output yet.
+fn make_file_sink(
+    project: &Project,
+    n: &mc_model::Node,
+    base: &std::path::Path,
+    folder_name: &str,
+    stamp: &str,
+    session: &Arc<crate::session::RecordingSession>,
+) -> Result<Arc<crate::file_sink::FileSink>> {
+    let s = &n.settings.file_recorder;
+    let folder = base.join(folder_name);
+    std::fs::create_dir_all(&folder)?;
+    let has_video = !project.inputs(n.id, Media::Video).is_empty();
+    let stems: Vec<(Uuid, String)> = n.mix.channels.iter().map(|c| (c.source_id, project.audio_track_name(c.source_id))).collect();
+    let tracks = match s.audio_tracks {
+        mc_model::settings::AudioTracks::Mix => 1,
+        mc_model::settings::AudioTracks::Separate => stems.len(),
+        mc_model::settings::AudioTracks::MixAndSeparate => stems.len() + 1,
+    };
+    let ext = s.file_extension(has_video, if stems.is_empty() { 0 } else { tracks });
+    let path = mc_model::naming::take_file(&folder, &n.name, stamp, ext);
+    let began = std::time::Instant::now();
+    let sink = crate::file_sink::FileSink::new(n.id, &n.name, path, s, has_video.then(|| n.output_size()), &stems, session.clone());
+    if crate::timing::enabled() {
+        eprintln!("timing file {} ready after {:.2} s", n.name, began.elapsed().as_secs_f64());
+    }
+    Ok(Arc::new(sink?))
+}
+
+fn file_stamp() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string()
+}
+
+/// The latency an output's sound reaches its file with.
+fn output_latency(project: &Project, id: Uuid) -> f64 {
+    crate::output::mixer_latency(project.chain_depth(id)) + effect_delay(project, id)
 }
 
 /// Nodes mit eigener Ausgabe-Laufzeit (Programmbild und Mischpult): Ausgaben und Compositing.
@@ -89,6 +137,7 @@ impl Engine {
             vmic_wanted: None,
             vmic: None,
             vmic_failed: None,
+            notices: Vec::new(),
         })
     }
 
@@ -262,6 +311,7 @@ impl Engine {
         let mut alive: Vec<Uuid> = project.nodes.iter().filter(|n| !n.is_switched_off_source()).map(|n| n.id).collect();
         alive.extend(guest_nodes.iter().map(|n| crate::guest::return_id(n.id)));
         self.timelines.0.lock().retain(|id, _| alive.contains(id));
+        self.join_running_take(project);
     }
 
     // ---------- Aufnahme ----------
@@ -269,7 +319,6 @@ impl Engine {
     /// Alle Dateiausgaben mit mindestens einem Eingang starten (synchron, eine Sitzung).
     /// Gibt den Namen des Projektordners zurück (im Projekt merken).
     pub fn start_recording(&mut self, project: &Project) -> Result<String> {
-        use crate::file_sink::FileSink;
         use crate::output::Sink;
         if self.recording.is_some() {
             anyhow::bail!("Es läuft schon eine Aufnahme");
@@ -317,34 +366,18 @@ impl Engine {
         }
         let now = crate::clock::now();
         let session = Arc::new(crate::session::RecordingSession::new(now));
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
+        let stamp = file_stamp();
         let folder_name = mc_model::naming::project_folder(&project.name, project.recording_folder_name.as_deref(), &bases);
         let mut sinks = Vec::new();
         let mut errors = Vec::new();
+        let mut failed = std::collections::HashSet::new();
         for (n, base) in files.iter().zip(&bases) {
-            let s = &n.settings.file_recorder;
-            let folder = base.join(&folder_name);
-            if let Err(e) = std::fs::create_dir_all(&folder) {
-                errors.push(format!("{}: {e}", n.name));
-                continue;
-            }
-            let has_video = !project.inputs(n.id, Media::Video).is_empty();
-            let stems: Vec<(Uuid, String)> = n.mix.channels.iter().map(|c| (c.source_id, project.audio_track_name(c.source_id))).collect();
-            let tracks = match s.audio_tracks {
-                mc_model::settings::AudioTracks::Mix => 1,
-                mc_model::settings::AudioTracks::Separate => stems.len(),
-                mc_model::settings::AudioTracks::MixAndSeparate => stems.len() + 1,
-            };
-            let ext = s.file_extension(has_video, if stems.is_empty() { 0 } else { tracks });
-            let path = mc_model::naming::take_file(&folder, &n.name, &stamp, ext);
-            let began = std::time::Instant::now();
-            let made = FileSink::new(n.id, &n.name, path, s, has_video.then(|| n.output_size()), &stems, session.clone());
-            if crate::timing::enabled() {
-                eprintln!("timing file {} ready after {:.2} s", n.name, began.elapsed().as_secs_f64());
-            }
-            match made {
-                Ok(sink) => sinks.push((n.id, Arc::new(sink))),
-                Err(e) => errors.push(format!("{}: {e:#}", n.name)),
+            match make_file_sink(project, n, base, &folder_name, &stamp, &session) {
+                Ok(sink) => sinks.push((n.id, sink)),
+                Err(e) => {
+                    errors.push(format!("{}: {e:#}", n.name));
+                    failed.insert(n.id);
+                }
             }
         }
         // Streams: Schlüssel aus dem Schlüsselbund
@@ -371,7 +404,6 @@ impl Engine {
                 rt.sinks.lock().push(sink.clone() as Arc<dyn Sink>);
             }
         }
-        let sinks: Vec<Arc<FileSink>> = sinks.into_iter().map(|(_, sink)| sink).collect();
         let mut live = Vec::new();
         for (id, settings, loc) in stream_targets {
             let s = crate::stream_sink::StreamSink::start(settings, loc, start);
@@ -380,10 +412,106 @@ impl Engine {
             }
             live.push((id, s));
         }
-        let max_latency = files.iter().chain(streams.iter()).map(|n| crate::output::mixer_latency(project.chain_depth(n.id)) + effect_delay(project, n.id)).fold(0.0, f64::max);
-        self.recording = Some(Recording { session, sinks, streams: live, max_latency, errors });
+        let max_latency = files.iter().chain(streams.iter()).map(|n| output_latency(project, n.id)).fold(0.0, f64::max);
+        self.recording = Some(Recording { session, sinks, streams: live, max_latency, errors, folder_name: folder_name.clone(), failed, closing: Vec::new() });
         self.update_virtual_camera();
         Ok(folder_name)
+    }
+
+    /// While a take is running, a file output that gets picture or sound joins it (Mac:
+    /// `joinRunningTake`): its file begins right then, and the edit puts it where it began. One
+    /// that gets picture or sound its file has no track for goes on in a new file. Streams added
+    /// on the way do not go live by themselves.
+    fn join_running_take(&mut self, project: &Project) {
+        let Some(session) = self.recording.as_ref().map(|r| r.session.clone()) else { return };
+        if session.stop_time().is_some() {
+            return;
+        }
+        // An output that was deleted: its file ends here and stays with the take
+        let gone: Vec<Uuid> = self.recording.iter().flat_map(|r| r.sinks.iter().map(|(id, _)| *id)).filter(|id| project.kind(*id) != Some(NodeKind::FileRecorder)).collect();
+        for id in gone {
+            self.close_recorder(id, false);
+        }
+        for n in project.nodes.iter().filter(|n| n.kind == NodeKind::FileRecorder) {
+            let Some(r) = self.recording.as_ref() else { return };
+            if r.failed.contains(&n.id) || !self.outputs.contains_key(&n.id) {
+                continue;
+            }
+            let has_video = !project.inputs(n.id, Media::Video).is_empty();
+            let has_audio = !project.inputs(n.id, Media::Audio).is_empty();
+            if !has_video && !has_audio {
+                continue;
+            }
+            let existing = r.sinks.iter().find(|(id, _)| *id == n.id).map(|(_, s)| s.clone());
+            if existing.as_ref().is_some_and(|s| !((has_video && !s.has_video()) || (has_audio && !s.has_audio()))) {
+                continue;
+            }
+            let folder_name = r.folder_name.clone();
+            let made = match crate::locations::resolve_folder(&n.settings.file_recorder) {
+                Some(base) => crate::encode::check(crate::encode::Needs::Recording).and_then(|_| make_file_sink(project, n, &base, &folder_name, &file_stamp(), &session)),
+                // Asking for a folder in the middle of a take would hold everything up
+                None => Err(anyhow::anyhow!(mc_model::i18n::tr(
+                    "Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.",
+                    "Choose a folder for your recordings to start recording."
+                ))),
+            };
+            match made {
+                Ok(sink) => {
+                    // The place in the take is taken only now that the new file is ready (setting
+                    // up its encoder takes a moment): so the old file and the new one meet without
+                    // a gap, and the new one does not begin with a wait.
+                    let now = session.elapsed(crate::clock::now());
+                    if let Some(old) = existing {
+                        old.end_at(now);
+                        self.close_recorder(n.id, true);
+                    }
+                    sink.begin_at(now);
+                    if let Some(rt) = self.outputs.get(&n.id) {
+                        rt.sinks.lock().push(sink.clone() as Arc<dyn crate::output::Sink>);
+                    }
+                    let latency = output_latency(project, n.id);
+                    if let Some(r) = self.recording.as_mut() {
+                        r.sinks.push((n.id, sink));
+                        r.max_latency = r.max_latency.max(latency);
+                    }
+                }
+                Err(e) => {
+                    if let Some(r) = self.recording.as_mut() {
+                        r.failed.insert(n.id);
+                    }
+                    self.notices.push(format!("{}: {e:#}", n.name));
+                }
+            }
+        }
+    }
+
+    /// Ends the file of an output while the take goes on; it is reported with the take's other
+    /// files. `drain`: let its last sound arrive first (it is mixed a little behind real time).
+    fn close_recorder(&mut self, id: Uuid, drain: bool) {
+        let Some(r) = self.recording.as_mut() else { return };
+        let Some(i) = r.sinks.iter().position(|(output, _)| *output == id) else { return };
+        let (_, sink) = r.sinks.remove(i);
+        let list = self.outputs.get(&id).map(|rt| rt.sinks.clone());
+        let wait = if drain { r.max_latency + 0.35 } else { 0.0 };
+        let spawned = std::thread::Builder::new().name("file-close".into()).spawn(move || {
+            if wait > 0.0 {
+                std::thread::sleep(std::time::Duration::from_secs_f64(wait));
+            }
+            if let Some(list) = list {
+                let p = Arc::as_ptr(&sink) as *const u8;
+                list.lock().retain(|s| !std::ptr::eq(Arc::as_ptr(s) as *const u8, p));
+            }
+            sink.finish()
+        });
+        if let Ok(handle) = spawned {
+            r.closing.push(handle);
+        }
+    }
+
+    /// The files being written right now (for trials and displays): output, path, where in the
+    /// take the file begins.
+    pub fn recording_files(&self) -> Vec<(Uuid, std::path::PathBuf, f64)> {
+        self.recording.iter().flat_map(|r| r.sinks.iter().map(|(id, s)| (*id, s.path.clone(), s.take_offset()))).collect()
     }
 
     /// „Nur während der Aufnahme“: sonst zeigt die Kamera den Platzhalter. With it the virtual
@@ -498,15 +626,7 @@ impl Engine {
     /// Dauer der laufenden Aufnahme ohne Pausen.
     pub fn recording_time(&self) -> Option<f64> {
         let r = self.recording.as_ref()?;
-        let now = crate::clock::now();
-        Some(r.session.relative_time(now).unwrap_or_else(|| {
-            // in der Pause: Zeit bis zum Pausenbeginn
-            let mut t = now;
-            while t > r.session.start_time() && r.session.relative_time(t).is_none() {
-                t -= 0.05;
-            }
-            r.session.relative_time(t).unwrap_or(0.0)
-        }))
+        Some(r.session.elapsed(crate::clock::now()))
     }
 
     pub fn toggle_pause(&mut self) {
@@ -541,15 +661,16 @@ impl Engine {
             for list in &sink_lists {
                 list.lock().retain(|s| {
                     let p = Arc::as_ptr(s) as *const u8;
-                    !r.sinks.iter().any(|f| std::ptr::eq(Arc::as_ptr(f) as *const u8, p)) && !r.streams.iter().any(|(_, f)| std::ptr::eq(Arc::as_ptr(f) as *const u8, p))
+                    !r.sinks.iter().any(|(_, f)| std::ptr::eq(Arc::as_ptr(f) as *const u8, p)) && !r.streams.iter().any(|(_, f)| std::ptr::eq(Arc::as_ptr(f) as *const u8, p))
                 });
             }
             for (_, s) in &r.streams {
                 s.stop();
             }
-            let handles: Vec<_> = r.sinks.into_iter().map(|s| std::thread::spawn(move || s.finish())).collect();
-            let mut results: Vec<_> = handles.into_iter().filter_map(|h| h.join().ok()).collect();
-            results.sort_by(|a, b| a.output_name.cmp(&b.output_name));
+            let handles: Vec<_> = r.sinks.into_iter().map(|(_, s)| std::thread::spawn(move || s.finish())).collect();
+            // The files closed while the take went on belong to it, too
+            let mut results: Vec<_> = handles.into_iter().chain(r.closing).filter_map(|h| h.join().ok()).collect();
+            results.sort_by(|a, b| a.output_name.cmp(&b.output_name).then(a.take_offset.total_cmp(&b.take_offset)));
             let _ = tx.send((results, r.errors));
         });
         Some(rx)

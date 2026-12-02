@@ -25,7 +25,7 @@ pub struct Envelope {
 impl Envelope {
     pub fn of(tl: &EditTimeline, clip: &EditClip) -> Option<Envelope> {
         let off = tl.track(clip.track_id).is_none_or(|t| t.is_off);
-        let level = if off || !clip.is_enabled || clip.gain_db <= mc_model::mix::MIN_GAIN_DB { 0.0 } else { db_to_linear(clip.gain_db).min(1.0) };
+        let level = if off || !clip.is_enabled || clip.gain_db <= mc_model::mix::MIN_GAIN_DB { 0.0 } else { db_to_linear(clip.gain_db) };
         if level <= 0.0 {
             return None;
         }
@@ -110,8 +110,18 @@ impl TimelineAudio {
         Some(readers[index].read(start, n))
     }
 
-    /// `n` Stereo-Frames des Schnitts ab Sampleindex `start` (Zeitleiste).
+    /// `n` stereo frames of the edit from sample index `start` (timeline), clipped at full scale.
     pub fn mix(&mut self, tl: &EditTimeline, start: i64, n: usize) -> Vec<f32> {
+        let mut out = self.mix_raw(tl, start, n);
+        for v in out.iter_mut() {
+            *v = v.clamp(-1.0, 1.0);
+        }
+        out
+    }
+
+    /// Like `mix`, but not clipped: a clip turned up (to +24 dB) can go over full scale – the
+    /// export brings that down with its limiter instead of cutting it off.
+    pub fn mix_raw(&mut self, tl: &EditTimeline, start: i64, n: usize) -> Vec<f32> {
         let mut out = vec![0f32; 2 * n];
         let end = start + n as i64;
         let mut used = HashSet::new();
@@ -138,9 +148,6 @@ impl TimelineAudio {
                 out[o] += data[2 * i] * g;
                 out[o + 1] += data[2 * i + 1] * g;
             }
-        }
-        for v in out.iter_mut() {
-            *v = v.clamp(-1.0, 1.0);
         }
         out
     }
@@ -189,6 +196,15 @@ mod tests {
         let mid = ticks(5.0) as f64;
         assert!((left.at(mid) - 0.5).abs() < 1e-9);
         assert!((inc.at(mid) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_clip_turned_up_plays_louder() {
+        let mut tl = EditTimeline::default();
+        let ids = tl.insert(&movie(10.0), 0, 0, 0);
+        tl.update_clips(&[ids[1]].into_iter().collect(), |c| c.gain_db = 12.0);
+        let e = Envelope::of(&tl, tl.clip(ids[1]).unwrap()).unwrap();
+        assert!((e.at(3000.0) - 10f64.powf(12.0 / 20.0)).abs() < 1e-9, "above 1: the mix amplifies");
     }
 
     #[test]

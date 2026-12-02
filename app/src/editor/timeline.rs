@@ -456,7 +456,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 app.perform(tr("Spur ändern", "Change Track"), None, |tl| tl.update_track(id, |t| t.is_locked = !t.is_locked));
             }
             let head_resp = ui.interact(Rect::from_min_max(rr.min, Pos2::new(off_rect.left() - 2.0, rr.bottom())), ui.id().with(("head", id)), Sense::click());
+            let (audio, usable) = (r.track.kind == TrackKind::Audio, !r.track.is_locked && !r.track.is_off);
             head_resp.context_menu(|ui| {
+                if audio && ui.add_enabled(usable, egui::Button::new(tr("Audio normalisieren …", "Normalize Audio …"))).clicked() {
+                    app.select_sound_on_track(id);
+                    app.open_normalize();
+                    ui.close_menu();
+                }
                 if ui.button(tr("Spur löschen", "Delete Track")).clicked() {
                     app.perform(tr("Spur löschen", "Delete Track"), None, |tl| tl.remove_track(id));
                     ui.close_menu();
@@ -614,6 +620,9 @@ fn draw_clip(app: &App, painter: &egui::Painter, tl: &EditTimeline, c: &EditClip
     }
     if !c.effects.is_empty() {
         name = format!("{} {name}", ph::MAGIC_WAND);
+    }
+    if c.gain_db.abs() >= 0.05 && matches!(c.content, ClipContent::Audio { .. }) {
+        name = format!("{name} · {}", mc_model::normalize::gain_text(c.gain_db, 0));
     }
     clip_painter.text(Pos2::new(r.left() + 5.0, bar.center().y), egui::Align2::LEFT_CENTER, name, theme::semibold(10.0), Color32::WHITE);
     // Blenden als Dreiecke
@@ -987,6 +996,9 @@ fn context_menu(app: &mut App, ui: &mut egui::Ui, at: Pos2) {
             }
             if item(ui, if app.selection_is_enabled() { tr("Ausschalten", "Switch Off") } else { tr("Einschalten", "Switch On") }, true) {
                 app.toggle_enabled();
+            }
+            if item(ui, tr("Audio normalisieren …", "Normalize Audio …"), !app.clips_to_normalize().is_empty()) {
+                app.open_normalize();
             }
             ui.menu_button(tr("Übergang hinzufügen", "Add Transition"), |ui| {
                 for k in TransitionKind::ALL {

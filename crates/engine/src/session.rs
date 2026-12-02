@@ -63,6 +63,17 @@ impl RecordingSession {
         self.state.lock().stop
     }
 
+    /// Time recorded up to `now`, pauses not counted (during a pause: up to where it began).
+    pub fn elapsed(&self, now: f64) -> f64 {
+        let s = self.state.lock();
+        let mut end = now;
+        for limit in [s.stop, s.paused_at].into_iter().flatten() {
+            end = end.min(limit);
+        }
+        let paused: f64 = s.pauses.iter().map(|(a, b)| (b.min(end) - a).max(0.0)).sum();
+        (end - s.start - paused).max(0.0)
+    }
+
     /// Zeit in der Datei für den Host-Zeitpunkt `t`; None vor dem Start, in einer Pause, nach dem Stopp.
     pub fn relative_time(&self, t: f64) -> Option<f64> {
         let s = self.state.lock();
@@ -128,6 +139,19 @@ mod tests {
         s.stop(25.0);
         assert_eq!(s.relative_time(26.0), None);
         assert_eq!(s.relative_time(24.0), Some(7.0));
+    }
+
+    #[test]
+    fn elapsed_time_leaves_out_pauses() {
+        let s = RecordingSession::new(10.0);
+        assert_eq!(s.elapsed(9.0), 0.0);
+        assert_eq!(s.elapsed(12.0), 2.0);
+        s.pause(13.0);
+        assert_eq!(s.elapsed(18.0), 3.0, "paused: the clock stands still");
+        s.resume(20.0);
+        assert_eq!(s.elapsed(21.0), 4.0);
+        s.stop(25.0);
+        assert_eq!(s.elapsed(30.0), 8.0);
     }
 
     #[test]

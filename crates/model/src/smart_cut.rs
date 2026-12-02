@@ -154,13 +154,15 @@ pub struct ActivityRange {
 }
 
 /// Bereiche auf der Zeitleiste, in denen `spans` (Take-Zeit) in `clip` fallen. Die Datei läuft auf
-/// der Uhr des Takes: Medienzeit = Take-Zeit.
-fn ranges(clip: &EditClip, spans: &[(f64, f64)]) -> Vec<(EditTime, EditTime)> {
+/// der Uhr des Takes: Medienzeit = Take-Zeit, abzüglich der Stelle, an der die Datei dem Take
+/// beitrat (`take_offset`).
+fn ranges(clip: &EditClip, take_offset: EditTime, spans: &[(f64, f64)]) -> Vec<(EditTime, EditTime)> {
+    let origin = clip.start - clip.source_start - take_offset;
     spans
         .iter()
         .filter_map(|(a, b)| {
-            let start = clip.start.max(clip.start + ticks(*a) - clip.source_start);
-            let end = clip.end().min(clip.start + ticks(*b) - clip.source_start);
+            let start = clip.start.max(origin + ticks(*a));
+            let end = clip.end().min(origin + ticks(*b));
             (end > start).then_some((start, end))
         })
         .collect()
@@ -182,7 +184,7 @@ impl EditTimeline {
             }
             _ => return Vec::new(),
         };
-        ranges(clip, &spans).into_iter().map(|(start, end)| ActivityRange { start, end, kind }).collect()
+        ranges(clip, media.take_offset, &spans).into_iter().map(|(start, end)| ActivityRange { start, end, kind }).collect()
     }
 
     /// Was eine Bildspur laut den Protokollen zeigt und wann sie beschäftigt war: Inhaltsspuren,
@@ -213,9 +215,9 @@ impl EditTimeline {
             } else {
                 TakeActivity::spans(&log.speech, &log.sounds.get(&output).cloned().unwrap_or_default().into_iter().collect())
             };
-            busy.extend(ranges(clip, &spans));
+            busy.extend(ranges(clip, media.take_offset, &spans));
             let idle_spans: Vec<(f64, f64)> = log.idle.iter().map(|s| (s.start, s.end)).collect();
-            idle.extend(ranges(clip, &idle_spans));
+            idle.extend(ranges(clip, media.take_offset, &idle_spans));
         }
         found.then_some((is_content, busy, idle))
     }

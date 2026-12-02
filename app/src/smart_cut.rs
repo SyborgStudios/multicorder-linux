@@ -174,6 +174,7 @@ impl TakeLogger {
             }
             self.begin(take_id, project);
         }
+        self.note_outputs(project);
         let Some(now) = time else { return };
         self.last_time = now;
         if monitor.active_window_node != self.open_window.map(|w| w.0) {
@@ -211,34 +212,46 @@ impl TakeLogger {
     }
 
     fn begin(&mut self, take_id: Uuid, project: &Project) {
-        let mut a = TakeActivity::new(take_id);
-        for output in project.nodes.iter().filter(|n| n.kind == NodeKind::FileRecorder) {
-            let pictures: Vec<Uuid> = project.inputs(output.id, Media::Video).into_iter().map(|i| project.picture_source(i)).collect();
-            let sounds = project.inputs(output.id, Media::Audio);
-            for p in &pictures {
-                if project.shows_content(*p) && !a.content.contains(p) {
-                    a.content.push(*p);
-                }
-            }
-            for id in pictures.iter().chain(&sounds) {
-                if let Some(n) = project.node(*id) {
-                    a.names.insert(*id, n.name.clone());
-                }
-            }
-            for p in &pictures {
-                if let Some(voice) = project.voice(*p) {
-                    a.voices.insert(*p, voice);
-                }
-            }
-            a.pictures.insert(output.id, pictures);
-            a.sounds.insert(output.id, sounds);
-        }
-        self.activity = Some(a);
+        self.activity = Some(TakeActivity::new(take_id));
+        self.note_outputs(project);
         self.open_window = None;
         self.open_lead = None;
         self.open_speech.clear();
         self.open_idle = None;
         self.last_time = 0.0;
+    }
+
+    /// What each file output records – also one that is added or wired up while the take is
+    /// running (it joins the take with a file of its own). What an output once recorded stays in
+    /// the log, also when it is unplugged or the output is deleted: its file stays with the take.
+    fn note_outputs(&mut self, project: &Project) {
+        let Some(a) = &mut self.activity else { return };
+        for output in project.nodes.iter().filter(|n| n.kind == NodeKind::FileRecorder) {
+            let pictures: Vec<Uuid> = project.inputs(output.id, Media::Video).into_iter().map(|i| project.picture_source(i)).collect();
+            let sounds = project.inputs(output.id, Media::Audio);
+            let known_pictures = a.pictures.get(&output.id).cloned();
+            let known_sounds = a.sounds.get(&output.id).cloned().unwrap_or_default();
+            let new_pictures: Vec<Uuid> = pictures.iter().copied().filter(|p| !known_pictures.as_ref().is_some_and(|k| k.contains(p))).collect();
+            let new_sounds: Vec<Uuid> = sounds.iter().copied().filter(|s| !known_sounds.contains(s)).collect();
+            if known_pictures.is_some() && new_pictures.is_empty() && new_sounds.is_empty() {
+                continue;
+            }
+            for p in &new_pictures {
+                if project.shows_content(*p) && !a.content.contains(p) {
+                    a.content.push(*p);
+                }
+                if let Some(voice) = project.voice(*p) {
+                    a.voices.insert(*p, voice);
+                }
+            }
+            for id in new_pictures.iter().chain(&new_sounds) {
+                if let Some(n) = project.node(*id) {
+                    a.names.insert(*id, n.name.clone());
+                }
+            }
+            a.pictures.entry(output.id).or_default().extend(new_pictures);
+            a.sounds.entry(output.id).or_default().extend(new_sounds);
+        }
     }
 
     fn close_window(&mut self, time: f64) {

@@ -120,7 +120,7 @@ impl Master {
     fn take(&mut self, tl: &EditTimeline, start: i64, read: &mut i64, upto: i64, total: i64) -> Vec<f32> {
         while (self.emitted + self.pending.len() / 2) < upto as usize && *read < total {
             let n = CHUNK.min((total - *read) as usize);
-            let mut data = self.mixer.mix(tl, start + *read, n);
+            let mut data = self.mixer.mix_raw(tl, start + *read, n);
             *read += n as i64;
             if self.gain != 1.0 {
                 for v in data.iter_mut() {
@@ -134,7 +134,8 @@ impl Master {
                         l.flush(&mut self.pending);
                     }
                 }
-                None => self.pending.extend(data),
+                // Without a limiter: cut off at full scale, as in playback
+                None => self.pending.extend(data.into_iter().map(|v| v.clamp(-1.0, 1.0))),
             }
         }
         let want = (upto as usize).saturating_sub(self.emitted).min(self.pending.len() / 2);
@@ -185,7 +186,7 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
                 bail!("cancelled");
             }
             let n = CHUNK.min((total - read) as usize);
-            meter.add(&mixer.mix(tl, start + read, n));
+            meter.add(&mixer.mix_raw(tl, start + read, n));
             read += n as i64;
             progress.set(measuring * read as f64 / total as f64);
         }

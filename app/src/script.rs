@@ -48,6 +48,14 @@
 //! window (in points, as in a picture taken with `shot`): what buttons and menus do is then really
 //! their doing. `key COMBINATION` presses a key (`key ctrl+shift+s`, `key space`, `key left`),
 //! `drop FILE` drops a file onto the window as from the file manager.
+//! `newproject [TEMPLATE]` does what File → "New Project …" (or "New from Template") does: it asks
+//! for the name; `type TEXT` then types into the field that has the keyboard, `key enter` creates
+//! the project, `key escape` leaves it. (`template T` starts over from a template under the
+//! untitled name, without asking.) `connect KIND#N KIND#M` connects the N-th node of one kind to
+//! the M-th of the other (from 1) – as to a second file output that joins a running take.
+//! `normalize [loudness|peak] [TARGET] [each|together]` sets "Normalize Audio …" in the edit to
+//! that and presses its button – `idle` waits for the measuring, and what came of it is printed.
+//! `status` also lists the files being written and every clip of the edit.
 
 use crate::app::{App, Mode, Selection};
 use eframe::egui;
@@ -81,6 +89,14 @@ pub enum Step {
     Delete,
     /// Connect the first node of one kind to the first of another, as dragging a cable would
     Connect(NodeKind, NodeKind),
+    /// The same for the N-th node of one kind and the M-th of another (from 1)
+    ConnectNth((NodeKind, usize), (NodeKind, usize)),
+    /// File → "New Project …" (with a template: "New from Template"): the question for its name
+    NewProject(Option<mc_model::templates::Template>),
+    /// Type text into whatever has the keyboard
+    Type(String),
+    /// "Normalize Audio …" in the edit: set to this, and "Normalize" pressed
+    Normalize(mc_model::normalize::AudioNormalization),
     /// "Rearrange Nodes"
     Rearrange,
     /// Show the first node of a kind in the live panel
@@ -208,6 +224,46 @@ fn on(word: Option<&str>) -> bool {
     !matches!(word, Some("off" | "0" | "false"))
 }
 
+/// A project template by its short name.
+fn project_template(name: &str) -> Option<mc_model::templates::Template> {
+    use mc_model::templates::Template as T;
+    match name {
+        "camera" => Some(T::CameraAndMicrophone),
+        "screen" => Some(T::ScreenWithCamera),
+        "podcast" => Some(T::Podcast),
+        "multicam" => Some(T::MultiCamera),
+        "meeting" => Some(T::Meeting),
+        _ => None,
+    }
+}
+
+/// `filerecorder#2`: the second node of that kind (without a number: the first).
+fn numbered_kind(name: &str) -> Option<(NodeKind, usize)> {
+    match name.split_once('#') {
+        Some((k, n)) => Some((kind(k)?, n.parse::<usize>().ok().filter(|n| *n >= 1)?)),
+        None => Some((kind(name)?, 1)),
+    }
+}
+
+/// `loudness -16 each`, `peak -1 together`, `together`: what "Normalize Audio …" is set to. What
+/// is left out stays at what the sheet starts with.
+fn normalization(words: &str) -> Option<mc_model::normalize::AudioNormalization> {
+    use mc_model::normalize::{AudioNormalization, Measure, Scope};
+    let mut settings = AudioNormalization::default();
+    let mut target = None;
+    for word in words.split_whitespace() {
+        match word {
+            "loudness" => settings.measure = Measure::Loudness,
+            "peak" => settings.measure = Measure::Peak,
+            "each" => settings.scope = Scope::EachClip,
+            "together" => settings.scope = Scope::Together,
+            number => target = Some(number.parse::<f64>().ok()?),
+        }
+    }
+    settings.target = target.unwrap_or(settings.measure.default_target());
+    Some(settings)
+}
+
 /// The steps of a script; the first word that is not understood is the error.
 pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
     let mut steps = VecDeque::new();
@@ -233,6 +289,13 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("export", Some("wav")) => Step::Export(ExportFormat::Wav),
             ("select", Some(k)) => Step::Select(kind(k).ok_or_else(|| format!("select: no node kind “{k}”"))?),
             ("add", Some(k)) => Step::Add(kind(k).ok_or_else(|| format!("add: no node kind “{k}”"))?),
+            ("connect", Some(pair)) if pair.contains('#') => {
+                let nodes: Vec<Option<(NodeKind, usize)>> = pair.split_whitespace().map(numbered_kind).collect();
+                match nodes[..] {
+                    [Some(from), Some(to)] => Step::ConnectNth(from, to),
+                    _ => return Err(format!("connect: “{pair}” is not two nodes (KIND#N KIND#M)")),
+                }
+            }
             ("connect", Some(pair)) => {
                 let kinds: Vec<Option<NodeKind>> = pair.split_whitespace().map(kind).collect();
                 match kinds[..] {
@@ -240,6 +303,10 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
                     _ => return Err(format!("connect: “{pair}” is not two node kinds")),
                 }
             }
+            ("newproject", None) => Step::NewProject(None),
+            ("newproject", Some(t)) => Step::NewProject(Some(project_template(t).ok_or_else(|| format!("newproject: no template “{t}”"))?)),
+            ("type", Some(text)) => Step::Type(text.to_string()),
+            ("normalize", words) => Step::Normalize(normalization(words.unwrap_or("")).ok_or_else(|| format!("normalize: “{}” is not understood", words.unwrap_or("")))?),
             ("rearrange", None) => Step::Rearrange,
             ("live", Some(k)) => Step::Live(kind(k).ok_or_else(|| format!("live: no node kind “{k}”"))?),
             ("bring", None) => Step::Bring,
@@ -324,11 +391,7 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("choose", None) => Step::Choose,
             ("delete", None) => Step::Delete,
             ("status", None) => Step::Status,
-            ("template", Some("camera")) => Step::Template(mc_model::templates::Template::CameraAndMicrophone),
-            ("template", Some("screen")) => Step::Template(mc_model::templates::Template::ScreenWithCamera),
-            ("template", Some("podcast")) => Step::Template(mc_model::templates::Template::Podcast),
-            ("template", Some("multicam")) => Step::Template(mc_model::templates::Template::MultiCamera),
-            ("template", Some("meeting")) => Step::Template(mc_model::templates::Template::Meeting),
+            ("template", Some(t)) => Step::Template(project_template(t).ok_or_else(|| format!("template: no template “{t}”"))?),
             ("quit", None) => Step::Quit,
             _ => return Err(format!("not understood: “{part}”")),
         };
@@ -546,6 +609,50 @@ impl App {
                     }
                     _ => println!("connect: NO {from:?} or NO {to:?} in the project"),
                 }
+            }
+            Step::ConnectNth((from, n), (to, m)) => {
+                let nth = |kind: NodeKind, n: usize| self.project.nodes.iter().filter(|node| node.kind == kind).nth(n - 1).map(|node| node.id);
+                match (nth(from, n), nth(to, m)) {
+                    (Some(a), Some(b)) => {
+                        let mut made = Vec::new();
+                        for media in [mc_model::Media::Video, mc_model::Media::Audio] {
+                            if from.produces(media) && to.accepts(media) && self.project.connect_from_ui(a, b, media).is_ok() {
+                                made.push(format!("{media:?}"));
+                            }
+                        }
+                        self.changed();
+                        println!("connect: {from:?} {n} to {to:?} {m}: {}", if made.is_empty() { "NOTHING".to_string() } else { made.join(" and ") });
+                    }
+                    _ => println!("connect: NO {from:?} {n} or NO {to:?} {m} in the project"),
+                }
+            }
+            Step::NewProject(template) => {
+                self.ask_new_project(template);
+                if self.is_asking_for_new_project() {
+                    println!("newproject: asking for the name, suggesting “{}”", self.suggested_project_name());
+                } else {
+                    println!("newproject: NOT asked (a take is running or being closed)");
+                }
+            }
+            Step::Type(text) => {
+                println!("type: {text}");
+                self.injected.push_back(Injected { events: vec![egui::Event::Text(text)], ..Default::default() });
+                self.wait(Waiting::Until(Instant::now() + Duration::from_millis(300)));
+                return;
+            }
+            Step::Normalize(settings) => {
+                let clips = self.clips_to_normalize().len();
+                self.mode = Mode::Edit;
+                self.open_normalize();
+                let sheet = &mut self.editor.normalize;
+                (sheet.measure, sheet.scope) = (settings.measure, settings.scope);
+                match settings.measure {
+                    mc_model::normalize::Measure::Loudness => sheet.loudness_target = settings.target,
+                    mc_model::normalize::Measure::Peak => sheet.peak_target = settings.target,
+                }
+                let settings = sheet.settings();
+                self.start_normalizing(settings);
+                println!("normalize: {:?} to {} {}, {:?}, {clips} clip(s){}", settings.measure, settings.target, settings.measure.unit(), settings.scope, if self.editor.normalize.is_measuring() { "" } else { " – NOT started" });
             }
             Step::Rearrange => {
                 self.canvas.rearrange_requested = true;
@@ -765,7 +872,7 @@ impl App {
             Step::Shortcuts(on) => self.show_shortcuts = on,
             Step::Enlarge(on) => self.program.enlarged = on,
             Step::Template(template) => {
-                self.apply_template(template);
+                self.new_project(&mc_model::project::untitled_name(), Some(template));
                 println!("template: {template:?}, {} nodes: {}", self.project.nodes.len(), self.project.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "));
             }
             Step::Status => {
@@ -826,11 +933,41 @@ impl App {
                 println!("status: virtual camera {:?}, engine {:?}", self.vcam.state(), self.engine.virtual_camera_status());
                 println!("status: virtual microphone {:?}, pictures held back {:.0} ms", self.engine.virtual_microphone(), self.engine.virtual_camera_delay() * 1000.0);
                 println!("status: recording {}, paused {}, time {:?}", self.engine.is_recording(), self.engine.is_paused(), self.engine.recording_time());
+                for (output, path, offset) in self.engine.recording_files() {
+                    let name = self.project.node(output).map_or("(deleted)", |n| n.name.as_str());
+                    println!("status: writing “{}” for “{name}” from {offset:.2} s into the take", path.file_name().unwrap_or_default().to_string_lossy());
+                }
+                {
+                    use mc_model::edit::seconds;
+                    let edit = &self.project.edit;
+                    for (index, track) in edit.tracks.iter().enumerate() {
+                        for clip in edit.clips_on(track.id) {
+                            let media = clip.media_id().and_then(|m| edit.media(m));
+                            println!(
+                                "status: edit track {index} {:?} “{}” {:.2}–{:.2} s, file from {:.2} s into its take, {}{}",
+                                track.kind,
+                                media.map_or("–", |m| m.name.as_str()),
+                                seconds(clip.start),
+                                seconds(clip.end()),
+                                media.map_or(0.0, |m| seconds(m.take_offset)),
+                                mc_model::normalize::gain_text(clip.gain_db, 1),
+                                if clip.is_enabled { "" } else { ", off" }
+                            );
+                        }
+                    }
+                }
                 println!("status: recordings folder {:?}, the project's {:?}", mc_engine::locations::default_folder(), crate::export_view::project_folder(self));
                 if let Some(folder) = mc_engine::locations::default_folder() {
                     println!("status: the recordings folder is shown as {:?}", mc_engine::locations::display_path(&folder));
                 }
                 println!("status: project “{}” in {:?}, export goes to {:?}, a dialog is open: {}", self.project.name, self.file_path, self.editor.export.destination, self.dialogs.is_open());
+                println!(
+                    "status: mode {:?}, the question for a new project's name is {}, the render sheet is {}, “Normalize Audio” is {}",
+                    self.mode,
+                    if self.is_asking_for_new_project() { "open" } else { "closed" },
+                    if self.editor.export.sheet_open { "open" } else { "closed" },
+                    if self.editor.normalize.open { "open" } else { "closed" }
+                );
                 for clip in &self.project.edit.clips {
                     if let mc_model::edit::ClipContent::Logo(logo) = &clip.content {
                         println!("status: a logo clip shows {:?}", logo.logo);
@@ -885,6 +1022,29 @@ mod tests {
             [Step::Add(NodeKind::Guest), Step::Connect(NodeKind::TestPattern, NodeKind::Guest), Step::Rearrange, Step::Live(NodeKind::Guest), Step::Bring, Step::Send(NodeKind::Stream)]
         );
         assert!(parse("connect guest").is_err());
+        assert_eq!(parse("connect testpattern filerecorder#2").unwrap(), [Step::ConnectNth((NodeKind::TestPattern, 1), (NodeKind::FileRecorder, 2))]);
+        assert!(parse("connect testpattern filerecorder#0").is_err());
+        assert!(parse("connect testpattern#x filerecorder").is_err());
+        {
+            use mc_model::normalize::{AudioNormalization, Measure, Scope};
+            use mc_model::templates::Template;
+            assert_eq!(
+                parse("newproject; newproject podcast; type My Show 2; template camera").unwrap(),
+                [Step::NewProject(None), Step::NewProject(Some(Template::Podcast)), Step::Type("My Show 2".into()), Step::Template(Template::CameraAndMicrophone)]
+            );
+            assert!(parse("newproject nothing").is_err());
+            assert!(parse("template nothing").is_err());
+            assert_eq!(
+                parse("normalize; normalize peak; normalize loudness -23 together; normalize peak -3 each").unwrap(),
+                [
+                    Step::Normalize(AudioNormalization { measure: Measure::Loudness, target: -16.0, scope: Scope::EachClip }),
+                    Step::Normalize(AudioNormalization { measure: Measure::Peak, target: -1.0, scope: Scope::EachClip }),
+                    Step::Normalize(AudioNormalization { measure: Measure::Loudness, target: -23.0, scope: Scope::Together }),
+                    Step::Normalize(AudioNormalization { measure: Measure::Peak, target: -3.0, scope: Scope::EachClip }),
+                ]
+            );
+            assert!(parse("normalize loud").is_err());
+        }
         assert_eq!(parse("click 120 40.5; rightclick 3 4").unwrap(), [Step::Click([120.0, 40.5], false), Step::Click([3.0, 4.0], true)]);
         assert!(parse("click here").is_err());
         assert_eq!(parse("doubleclick 10 20").unwrap(), [Step::DoubleClick([10.0, 20.0])]);

@@ -10,6 +10,7 @@ pub mod i18n;
 pub mod kind;
 pub mod mix;
 pub mod naming;
+pub mod normalize;
 pub mod project;
 pub mod settings;
 pub mod smart_cut;

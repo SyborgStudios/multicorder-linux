@@ -89,6 +89,18 @@ pub fn run(file: &Path) -> Result<String> {
 
 /// The report as text, and its comparisons as numbers.
 pub fn measure(file: &Path) -> Result<(String, Vec<Offset>)> {
+    analyse(file).map(|(text, offsets, _)| (text, offsets))
+}
+
+/// When each flash and each beep comes in the file, in seconds: one list per series, named as in
+/// `Offset` (`"Bildschirm"` and `"Kamera"` for the picture's halves, `"Mikrofon"` and
+/// `"Systemton"` for the sound tracks). To compare files that ran on one clock.
+pub fn events(file: &Path) -> Result<Vec<(String, Vec<f64>)>> {
+    analyse(file).map(|(_, _, series)| series)
+}
+
+#[allow(clippy::type_complexity)]
+fn analyse(file: &Path) -> Result<(String, Vec<Offset>, Vec<(String, Vec<f64>)>)> {
     use std::fmt::Write as _;
     let mut out = String::new();
     let mut offsets = Vec::new();
@@ -200,7 +212,7 @@ pub fn measure(file: &Path) -> Result<(String, Vec<Offset>)> {
         );
         offsets.push(Offset { a, b, median: med, min: d[0], max: d[d.len() - 1], events: d.len() });
     }
-    Ok((out, offsets))
+    Ok((out, offsets, series))
 }
 
 /// Helligkeit → Anstieg gegenüber dem Minimum der letzten 400 ms. Macht die Erkennung

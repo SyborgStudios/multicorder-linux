@@ -365,6 +365,7 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
         ClipContent::Video { .. } => "Video",
     };
     let mut changed = false;
+    let mut open_normalize = false;
     let mut key = String::new();
     // "Choose …" of a logo clip was pressed
     let mut choose_logo = false;
@@ -386,10 +387,18 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
     if matches!(c.content, ClipContent::Audio { .. }) {
         section(ui, tr("Ton", "Sound"), p, |ui| {
             let mut db = c.gain_db;
-            if labeled(ui, tr("Lautstärke", "Volume"), |ui| ui.add(egui::Slider::new(&mut db, mc_model::mix::MIN_GAIN_DB..=0.0).suffix(" dB").max_decimals(1)).changed()) {
+            // Up to +24 dB: louder for quiet recordings, as after normalizing
+            let slider = egui::Slider::new(&mut db, mc_model::mix::MIN_GAIN_DB..=MAX_CLIP_GAIN_DB)
+                .max_decimals(1)
+                .custom_formatter(|v, _| if v <= mc_model::mix::MIN_GAIN_DB { "−∞ dB".into() } else { mc_model::normalize::gain_text(v, 1) })
+                .custom_parser(|text| text.replace('−', "-").replace("dB", "").replace(',', ".").trim().parse::<f64>().ok());
+            if labeled(ui, tr("Lautstärke", "Volume"), |ui| ui.add(slider).changed()) {
                 c.gain_db = db;
                 changed = true;
                 key = format!("gain:{id}");
+            }
+            if ui.button(tr("Normalisieren …", "Normalize …")).on_hover_text(tr("Diese Clips auf eine Lautheit oder einen Spitzenpegel bringen", "Bring these clips to one loudness or peak level")).clicked() {
+                open_normalize = true;
             }
         });
     }
@@ -450,6 +459,9 @@ fn clip_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeli
             });
         }
         ClipContent::Audio { .. } => {}
+    }
+    if open_normalize {
+        app.open_normalize();
     }
     if changed && c != clip {
         let linked: HashSet<Uuid> = [id].into_iter().collect();

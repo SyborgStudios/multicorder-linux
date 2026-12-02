@@ -39,6 +39,27 @@ pub fn project_folder(project_name: &str, remembered: Option<&str>, bases: &[Pat
         .unwrap()
 }
 
+/// The name of a new project whose folder in `base` (the recordings folder) holds no recordings
+/// yet: `name`, otherwise "name 2", "name 3" …
+pub fn fresh_name(name: &str, base: Option<&Path>) -> String {
+    let Some(base) = base else { return name.to_string() };
+    let is_taken = |candidate: &str| {
+        std::fs::read_dir(base.join(sanitize(candidate)))
+            .map(|entries| entries.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.')))
+            .unwrap_or(false)
+    };
+    if !is_taken(name) {
+        return name.to_string();
+    }
+    (2..).map(|n| format!("{name} {n}")).find(|c| !is_taken(c)).unwrap()
+}
+
+/// The first "Untitled Project N" that is not in `existing`.
+pub fn next_untitled(existing: &std::collections::HashSet<String>) -> String {
+    let base = tr("Unbenanntes Projekt", "Untitled Project");
+    (1..).map(|n| format!("{base} {n}")).find(|c| !existing.contains(c)).unwrap()
+}
+
 /// `<Node-Name> yyyy-MM-dd HH-mm-ss.<ext>`, bei Kollision „ (2)“, „ (3)“ …
 pub fn take_file(folder: &Path, node_name: &str, stamp: &str, ext: &str) -> PathBuf {
     let base = sanitize(&format!("{node_name} {stamp}"));

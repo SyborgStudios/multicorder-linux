@@ -191,19 +191,41 @@ impl LoudnessMeter {
 
     /// Integrierte Lautheit in LUFS (−∞ bei Stille oder weniger als 400 ms).
     pub fn integrated(&self) -> f64 {
-        let loudness = |ms: f64| -0.691 + 10.0 * ms.log10();
-        let audible: Vec<f64> = self.blocks.iter().copied().filter(|b| *b > 0.0 && loudness(*b) > -70.0).collect();
-        if audible.is_empty() {
-            return f64::NEG_INFINITY;
-        }
-        let threshold = loudness(audible.iter().sum::<f64>() / audible.len() as f64) - 10.0;
-        let gated: Vec<f64> = audible.into_iter().filter(|b| loudness(*b) > threshold).collect();
-        loudness(gated.iter().sum::<f64>() / gated.len() as f64)
+        mc_model::normalize::integrated_loudness(&self.blocks)
     }
 
     pub fn true_peak_db(&self) -> f64 {
         20.0 * (self.true_peak.max(1e-9) as f64).log10()
     }
+}
+
+/// How loud a piece of a sound track is, as it plays at 0 dB (Mac: `AudioMaster.level`):
+/// `frames` stereo frames from sample index `start` of the track `track` in the file `path` – for
+/// "Normalize Audio". `cancelled` stops it (then `None`), `progress` is given 0…1.
+pub fn level(
+    path: &std::path::Path,
+    track: usize,
+    start: i64,
+    frames: i64,
+    cancelled: &std::sync::atomic::AtomicBool,
+    mut progress: impl FnMut(f64),
+) -> anyhow::Result<Option<mc_model::normalize::SoundLevel>> {
+    let mut reader = crate::media::AudioReader::open(path, track)?;
+    let mut meter = LoudnessMeter::new(false);
+    let mut peak = 0f32;
+    let mut read = 0i64;
+    while read < frames {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let n = (frames - read).min(48_000) as usize;
+        let data = reader.read(start + read, n);
+        meter.add(&data);
+        peak = data.iter().fold(peak, |p, v| p.max(v.abs()));
+        read += n as i64;
+        progress(read as f64 / frames.max(1) as f64);
+    }
+    Ok(Some(mc_model::normalize::SoundLevel { blocks: meter.blocks, peak }))
 }
 
 /// Brickwall-Limiter mit Vorschau: der Pegel sinkt sanft, bevor eine Spitze über die Decke ginge,

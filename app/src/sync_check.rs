@@ -234,6 +234,13 @@ impl App {
         let Some(sync) = self.sync.as_mut().filter(|s| !s.printed) else { return };
         let Some(check) = sync.check.as_ref() else { return };
         let Phase::Finished(outcome) = check.phase() else { return };
+        // `sync_overlay` takes the flashing surfaces down when it sees the check finished, and notes
+        // how it flashed. A check that finished after that looked, in this very frame, has them
+        // still: its result is printed with the next frame, when that is known. (Seen once in
+        // some dozen runs: the line about the screens came out empty.)
+        if sync.flashes.is_some() {
+            return;
+        }
         sync.printed = true;
         if self.script.is_none() {
             return;

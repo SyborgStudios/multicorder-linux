@@ -26,6 +26,10 @@ Free software under the GNU General Public License, version 3 or later – see [
     9:16. Sound as a mix, as separate tracks per input, or both. Recordings go into a folder you
     choose – the first recording asks for it, *File › Choose Recordings Folder …* changes it –
     and every project gets its own folder inside. An output can record into a folder of its own.
+    An output you forgot can still be added or wired up while recording: it joins the take with
+    a file of its own that starts right then, and "Cut Now" puts that file where it joined, in
+    sync with the others. An output that gets a picture after its sound (or the other way
+    round) goes on in a new file, and one deleted during a take keeps its file with the take.
   - *Livestream:* Twitch, YouTube or your own RTMP(S) server. Reconnects by itself; if the upload
     is too slow, pictures are dropped instead of falling behind, the sound keeps running.
   - *Virtual camera:* the program picture as a camera in other apps – and its sound as a
@@ -75,8 +79,18 @@ Free software under the GNU General Public License, version 3 or later – see [
   each camera was recorded into a file of its own.
 - **Editor:** takes land on a timeline with video and audio tracks, scenes, transitions, titles
   and effects; captions from speech (whisper.cpp, on this machine); undo for everything.
-- **Export:** H.264 or HEVC in 720p to 4K, or sound only as AAC or WAV, with loudness
-  normalisation for podcasts (−16 LUFS) and streaming (−14 LUFS) and an SRT file for captions.
+  *Normalize Audio …* (Edit menu, the menus of clips and audio tracks, the inspector) brings the
+  selected sound clips, or all of them, to one loudness (LUFS) or one peak (dBFS) – each clip on
+  its own, or all together with their balance kept – in one undo step. A clip's volume goes up to
+  +24 dB.
+- **Render the edit:** *Render Edit …* (Ctrl+E) writes H.264 or HEVC in 720p to 4K, or sound only
+  as AAC or WAV, with loudness normalisation for podcasts (−16 LUFS) and streaming (−14 LUFS) and
+  an SRT file for captions. The Export tab lists all files of the project, recordings and
+  exports.
+- **Projects:** *File › New Project …* asks for a name and starts clean – an empty edit, no take
+  waiting to be cut – with a folder of its own for its recordings; a name whose folder holds
+  recordings already gets a number ("Interview 2"). The templates on an empty canvas only build
+  the setup: the project's name and edit stay.
 - **Compact mode:** a small floating control, a tray symbol, and global shortcuts that work while
   another app is in front.
 - **Robust:** files are written in fragments of five seconds, so a crash costs the last seconds
@@ -321,8 +335,9 @@ card with the outputs. `MULTICORDER_TIMING=1` prints how evenly each output draw
 pictures wait for the graphics card, and how often the interface draws.
 
 Headless trial runs of the engine live in `crates/engine/examples` (`record`, `formats`,
-`multi_record`, `sources`, `compose`, `effects`, `voice`, `loopback`, `stream`, `chain`, `guest`,
-`vcam`, `vmic`, `edit_export`, `transcribe` …); `gpu_info` shows what the graphics driver offers.
+`multi_record`, `join_take`, `sources`, `compose`, `effects`, `voice`, `loopback`, `stream`,
+`chain`, `guest`, `vcam`, `vmic`, `edit_export`, `transcribe` …); `gpu_info` shows what the
+graphics driver offers.
 The app itself can be driven by a script for end-to-end checks and pictures of each state. A
 script cannot answer the dialog for the recordings folder, so it is given one:
 
@@ -365,6 +380,17 @@ more quietly, checked down to the colour of the recorded and of the exported pic
 ```sh
 tools/capture-sandbox.sh tools/live-panel-test.sh
 tools/capture-sandbox.sh tools/voices-test.sh
+```
+
+Outputs that join a running take, "Normalize Audio …" and "New Project …": file outputs added,
+wired up and deleted while a take runs, judged by what `ffprobe` finds in their files, by where
+the test picture's flashes fall in them and by where "Cut Now" puts them; clips normalized by
+loudness and by peak, each and all together, judged by `ffmpeg`'s own meters on the rendered
+files; the question for a new project's name typed into, answered and dismissed (needs `ffmpeg`
+and `ffprobe`; its last part opens the first camera and microphone for a few seconds):
+
+```sh
+tools/capture-sandbox.sh tools/workflow-test.sh
 ```
 
 The Flatpak is tried there too, as it is installed: inside its own sandbox, where paths and

@@ -42,6 +42,14 @@ pub struct ResultsBanner {
     pub folder: Option<PathBuf>,
 }
 
+/// "New Project …": the name, and the template it is to get.
+struct NewProject {
+    name: String,
+    template: Option<mc_model::templates::Template>,
+    /// The field has been given the focus (once, when the dialog opens)
+    focused: bool,
+}
+
 pub struct App {
     pub engine: Engine,
     pub project: Project,
@@ -105,6 +113,8 @@ pub struct App {
     pub snapshots: crate::snapshot::Snapshots,
     /// `--script`: the script may open dialogs of the desktop (something answers them)
     pub(crate) script_dialogs: bool,
+    /// The open question for the name of a new project
+    new_project: Option<NewProject>,
 }
 
 /// An example project of test signals: test picture and test tone into a file output.
@@ -239,6 +249,7 @@ impl App {
             dialogs: Default::default(),
             snapshots: Default::default(),
             script_dialogs: false,
+            new_project: None,
             launch,
         }
     }
@@ -257,6 +268,7 @@ impl App {
             || self.sync.as_ref().is_some_and(|s| s.is_running())
             || self.dialogs.is_open()
             || self.snapshots.is_saving()
+            || self.editor.normalize.is_measuring()
     }
 
     /// Viermal pro Sekunde: die Bildformen der Quellen an die Anordnungen geben – Fenster und
@@ -298,7 +310,165 @@ impl App {
         self.selection = Selection::None;
         self.live = LiveState::default();
         self.editor.reset();
+        self.forget_previous_project();
         self.changed();
+    }
+
+    /// Another project replaced the open one: what belonged to the one before goes with it – the
+    /// last take with its "Cut Now", the exported files, open sheets.
+    fn forget_previous_project(&mut self) {
+        if !self.engine.is_recording() && self.finishing.is_none() {
+            self.results = None;
+        }
+        self.editor.export.forget_project();
+        self.editor.smart_cut_open = false;
+        self.cancel_normalizing();
+        self.editor.normalize.open = false;
+        self.snapshots.forget();
+    }
+
+    /// File → "New Project …" (or "New from Template"): ask for the name first.
+    pub fn ask_new_project(&mut self, template: Option<mc_model::templates::Template>) {
+        if self.take_in_progress() {
+            return;
+        }
+        self.new_project = Some(NewProject { name: self.suggested_project_name(), template, focused: false });
+    }
+
+    /// A take is being recorded, or its files are still being closed: it belongs to the open
+    /// project, which cannot be replaced by a new one meanwhile (the take's "Cut Now" would turn
+    /// up in the new project).
+    pub(crate) fn take_in_progress(&self) -> bool {
+        self.engine.is_recording() || self.finishing.is_some()
+    }
+
+    /// Is the question for a new project's name open?
+    pub(crate) fn is_asking_for_new_project(&self) -> bool {
+        self.new_project.is_some()
+    }
+
+    /// The name offered for a new project: the next "Untitled Project N" that is neither a folder
+    /// yet nor the open project.
+    pub(crate) fn suggested_project_name(&self) -> String {
+        let mut existing: std::collections::HashSet<String> = mc_engine::locations::default_folder()
+            .and_then(|base| std::fs::read_dir(base).ok())
+            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        existing.insert(self.project.name.clone());
+        existing.extend(self.project.recording_folder_name.clone());
+        mc_model::naming::next_untitled(&existing)
+    }
+
+    /// A fresh start under `name`. Nothing of the last project stays – its take, the timer, the
+    /// edit, the exports –, and its recordings get a new folder (made right away when the
+    /// recordings folder is chosen; a name whose folder holds recordings already becomes
+    /// "Name 2").
+    pub(crate) fn new_project(&mut self, name: &str, template: Option<mc_model::templates::Template>) {
+        if self.take_in_progress() {
+            return;
+        }
+        let typed = name.trim().to_string();
+        let untitled = mc_model::project::is_untitled(&typed);
+        let base = mc_engine::locations::default_folder();
+        let chosen = if untitled { mc_model::project::untitled_name() } else { mc_model::naming::fresh_name(&typed, base.as_deref()) };
+        let mut notice = None;
+        let mut project = match template {
+            Some(t) => {
+                let (project, n) = mc_model::templates::build(t, &self.template_devices(), &chosen);
+                notice = n;
+                project
+            }
+            None => Project::new(chosen.clone()),
+        };
+        if let Some(base) = &base {
+            let folder = mc_model::naming::project_folder(&project.name, None, std::slice::from_ref(base));
+            let made = std::fs::create_dir_all(base.join(&folder));
+            if untitled && made.is_ok() {
+                // "Untitled Project N": the folder just made stays this project's
+                project.recording_folder_name = Some(folder);
+            }
+        }
+        self.replace_project(project);
+        self.mode = Mode::Record;
+        // New projects begin without a file
+        self.set_file_path(None);
+        self.canvas.fit_requested = template.is_some();
+        if let Some(n) = notice {
+            self.toast(n);
+        }
+        if chosen != typed && !untitled {
+            self.toast(match mc_model::i18n::lang() {
+                mc_model::i18n::Lang::De => format!("„{typed}“ hat schon Aufnahmen – das neue Projekt heißt „{chosen}“."),
+                _ => format!("“{typed}” has recordings already – the new project is called “{chosen}”."),
+            });
+        }
+        if self.script.is_some() {
+            println!("newproject: “{}”, {} node(s), recordings into {:?}", self.project.name, self.project.nodes.len(), crate::export_view::project_folder(self));
+        }
+        self.save_due = Some(Instant::now());
+    }
+
+    fn template_devices(&self) -> mc_model::templates::Devices {
+        let d = self.devices.lock().devices.clone();
+        mc_model::templates::Devices { cameras: d.cameras.clone(), microphones: d.microphones.clone(), default_microphone: d.default_microphone.clone() }
+    }
+
+    /// "New Project": the name. Says so if the canvas holds a setup that goes.
+    fn new_project_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        // A recording begun meanwhile (a global shortcut): a new project would take it away
+        if self.take_in_progress() {
+            self.new_project = None;
+        }
+        let Some(dialog) = self.new_project.as_mut() else { return };
+        let empty = self.project.nodes.is_empty();
+        let mut choice = None;
+        let frame = egui::Frame::popup(&ctx.style()).fill(p.window).inner_margin(20.0).corner_radius(12.0);
+        let modal = egui::Modal::new(egui::Id::new("new-project")).frame(frame).show(ctx, |ui| {
+            ui.set_width(340.0);
+            let title = if empty { tr("Neues Projekt", "New Project") } else { tr("Neues Projekt beginnen?", "Start a new project?") };
+            ui.label(egui::RichText::new(title).font(theme::semibold(14.0)));
+            ui.add_space(6.0);
+            if !empty {
+                ui.label(egui::RichText::new(tr("Die aktuelle Arbeitsfläche wird geleert. Nutze vorher „Projekt sichern“, um sie zu behalten.", "The current canvas will be cleared. Use “Save Project” first to keep it.")).font(theme::regular(12.0)).color(p.secondary));
+                ui.add_space(6.0);
+            }
+            ui.label(egui::RichText::new(tr("Gib ihm einen Namen: Seine Aufnahmen kommen in einen Ordner mit diesem Namen.", "Name it: its recordings go into a folder of this name.")).font(theme::regular(12.0)).color(p.secondary));
+            ui.add_space(8.0);
+            let id = egui::Id::new("new-project-name");
+            let field = ui.add(egui::TextEdit::singleline(&mut dialog.name).id(id).desired_width(f32::INFINITY));
+            if !dialog.focused {
+                dialog.focused = true;
+                field.request_focus();
+                // The suggested name is selected: typing replaces it
+                let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(dialog.name.chars().count()));
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), id);
+            }
+            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                choice = Some(true);
+            }
+            ui.add_space(12.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(egui::RichText::new(tr("Erstellen", "Create")).color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(tr("Abbrechen", "Cancel")).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        if let Some(create) = choice {
+            let dialog = self.new_project.take().unwrap();
+            if create {
+                self.new_project(&dialog.name, dialog.template);
+            } else if self.script.is_some() {
+                println!("newproject: cancelled");
+            }
+        }
     }
 
     fn autosave(&mut self) {
@@ -488,7 +658,10 @@ impl eframe::App for App {
         if self.live_height == 0.0 {
             self.live_height = (ctx.screen_rect().height() * 0.4).clamp(160.0, 330.0);
         }
-        for n in std::mem::take(&mut self.project.notices) {
+        for n in std::mem::take(&mut self.project.notices).into_iter().chain(std::mem::take(&mut self.engine.notices)) {
+            if self.script.is_some() {
+                println!("notice: {n}");
+            }
             self.toast(n);
         }
         self.script_tick(ctx);
@@ -575,6 +748,10 @@ impl eframe::App for App {
         if self.mode == Mode::Edit && self.editor.smart_cut_open {
             crate::smart_cut::sheet(self, ctx, &p);
         }
+        if self.mode == Mode::Edit && self.editor.normalize.open {
+            crate::editor::normalize::sheet(self, ctx, &p);
+        }
+        self.new_project_dialog(ctx, &p);
         self.program_viewports(ctx, frame);
         self.discard_dialog(ctx, &p);
         self.sync_dialog(ctx, frame, &p);
@@ -640,18 +817,21 @@ impl App {
         egui::TopBottomPanel::top("menu").frame(egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 2))).show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button(tr("Datei", "File"), |ui| {
-                    if ui.button(tr("Neues Projekt", "New Project")).clicked() {
-                        self.replace_project(Project::default());
-                        self.set_file_path(None);
+                    // (not while recording: the take belongs to the open project)
+                    let idle = !self.take_in_progress();
+                    if ui.add_enabled(idle, egui::Button::new(tr("Neues Projekt …", "New Project …"))).clicked() {
+                        self.ask_new_project(None);
                         ui.close_menu();
                     }
-                    ui.menu_button(tr("Neu aus Vorlage", "New from Template"), |ui| {
-                        for t in mc_model::templates::Template::ALL {
-                            if ui.button(t.title()).clicked() {
-                                self.apply_template(t);
-                                ui.close_menu();
+                    ui.add_enabled_ui(idle, |ui| {
+                        ui.menu_button(tr("Neu aus Vorlage", "New from Template"), |ui| {
+                            for t in mc_model::templates::Template::ALL {
+                                if ui.button(t.title()).clicked() {
+                                    self.ask_new_project(Some(t));
+                                    ui.close_menu();
+                                }
                             }
-                        }
+                        });
                     });
                     ui.separator();
                     if ui.button(tr("Öffnen …", "Open …")).clicked() {
@@ -667,7 +847,7 @@ impl App {
                         self.save_dialog();
                     }
                     ui.separator();
-                    if ui.button(format!("{}   {}", tr("Exportieren …", "Export …"), mc_model::i18n::keys("Strg+E"))).clicked() {
+                    if ui.button(format!("{}   {}", tr("Schnitt rendern …", "Render Edit …"), mc_model::i18n::keys("Strg+E"))).clicked() {
                         ui.close_menu();
                         self.open_export();
                     }
@@ -738,6 +918,10 @@ impl App {
                     if ui.add_enabled(edit && has, egui::Button::new(format!("{}   {}", if self.link_would_link() { tr("Verknüpfen", "Link") } else { tr("Verknüpfung lösen", "Unlink") }, mc_model::i18n::keys("Strg+L")))).clicked() {
                         ui.close_menu();
                         self.toggle_link();
+                    }
+                    if ui.add_enabled(edit && !self.clips_to_normalize().is_empty(), egui::Button::new(tr("Audio normalisieren …", "Normalize Audio …"))).clicked() {
+                        ui.close_menu();
+                        self.open_normalize();
                     }
                 });
                 ui.menu_button(tr("Ansicht", "View"), |ui| {
@@ -838,21 +1022,18 @@ impl App {
         });
     }
 
-    pub fn apply_template(&mut self, t: mc_model::templates::Template) {
-        let d = self.devices.lock().devices.clone();
-        let devices = mc_model::templates::Devices {
-            cameras: d.cameras.clone(),
-            microphones: d.microphones.clone(),
-            default_microphone: d.default_microphone.clone(),
-        };
-        let (project, notice) = mc_model::templates::build(t, &devices, &mc_model::project::untitled_name());
-        self.replace_project(project);
-        // Vorlagen beginnen ohne Datei
-        self.set_file_path(None);
+    /// A ready-made setup on the empty canvas of the open project (its name and its edit stay).
+    pub fn build_template(&mut self, t: mc_model::templates::Template) {
+        let (built, notice) = mc_model::templates::build(t, &self.template_devices(), &self.project.name);
+        self.project.nodes = built.nodes;
+        self.project.connections = built.connections;
+        self.selection = Selection::None;
+        self.live = LiveState::default();
         if let Some(n) = notice {
             self.toast(n);
         }
         self.canvas.fit_requested = true;
+        self.changed();
     }
 
     /// Where the picture a node arranges can be seen: an output or compositing publishes it under
@@ -1031,13 +1212,37 @@ impl App {
                         }
                     });
                 });
-                // Mitte: Transport + Modus
-                let center_w = 640.0;
-                let center = Rect::from_center_size(rect.center(), Vec2::new(center_w, rect.height()));
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center), |ui| {
+                // Mitte: Modus + Transport. A block that begins 320 points left of the middle, so the
+                // switch stays where it is in every mode. Only when what shows does not fit between
+                // there and the buttons on the right – recording while in the edit, a narrow window,
+                // German – the block begins further left, as far as it takes (its width is known
+                // from the frame before).
+                let width_id = egui::Id::new("toolbar-middle-width");
+                let needed: f32 = ui.ctx().data(|d| d.get_temp(width_id)).unwrap_or(0.0);
+                let buttons_on_the_right = match self.mode {
+                    Mode::Record => 130.0,
+                    Mode::Edit => 54.0,
+                    Mode::Export => 12.0,
+                };
+                let (free_left, free_right) = (rect.left() + 48.0, rect.right() - buttons_on_the_right);
+                let start = (rect.center().x - 320.0).min(free_right - needed).max(free_left);
+                let center = Rect::from_min_max(Pos2::new(start, rect.top()), Pos2::new((start + 640.0).max(free_right), rect.bottom()));
+                let middle = ui.allocate_new_ui(egui::UiBuilder::new().max_rect(center), |ui| {
                     ui.horizontal_centered(|ui| {
-                        // Der Schnitt braucht keine Aufnahmeknöpfe – außer während einer Aufnahme
-                        if self.mode != Mode::Edit || self.engine.is_recording() {
+                        // On the left the switch Record | Edit | Export: it stays where it is
+                        // whatever shows next to it
+                        let mut mode = self.mode;
+                        let items = [
+                            (Mode::Record, format!("{} {}", ph::RECORD, tr("Aufnehmen", "Record"))),
+                            (Mode::Edit, format!("{} {}", ph::SCISSORS, tr("Schneiden", "Edit"))),
+                            (Mode::Export, format!("{} {}", ph::EXPORT, tr("Exportieren", "Export"))),
+                        ];
+                        if widgets::segmented(ui, &mut mode, &items, p) {
+                            self.mode = mode;
+                        }
+                        ui.add_space(16.0);
+                        // Only Record needs the record buttons – elsewhere they show while a recording runs
+                        if self.mode == Mode::Record || self.engine.is_recording() {
                             self.transport(ui, p);
                             ui.add_space(16.0);
                         }
@@ -1051,19 +1256,16 @@ impl App {
                             if ui.add_enabled(!self.project.edit.is_empty(), button).on_hover_text(hint).clicked() {
                                 self.editor.smart_cut_open = true;
                             }
-                            ui.add_space(16.0);
                         }
-                        let mut mode = self.mode;
-                        let items = [
-                            (Mode::Record, format!("{} {}", ph::RECORD, tr("Aufnehmen", "Record"))),
-                            (Mode::Edit, format!("{} {}", ph::SCISSORS, tr("Schneiden", "Edit"))),
-                            (Mode::Export, format!("{} {}", ph::EXPORT, tr("Exportieren", "Export"))),
-                        ];
-                        if widgets::segmented(ui, &mut mode, &items, p) {
-                            self.mode = mode;
-                        }
-                    });
+                        // how far the row reaches (not the room it was given)
+                        ui.min_rect().width()
+                    })
+                    .inner
                 });
+                if (middle.inner - needed).abs() > 0.5 {
+                    ui.ctx().data_mut(|d| d.insert_temp(width_id, middle.inner));
+                    ui.ctx().request_repaint();
+                }
                 // rechts: Live-Bereich, Inspektor
                 let right = Rect::from_min_max(Pos2::new(rect.right() - 160.0, rect.top()), rect.max);
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right), |ui| {
@@ -1087,16 +1289,16 @@ impl App {
             });
     }
 
-    /// Schnitt: exportieren dort, wo im Aufnahme-Modus die Aufnahmeknöpfe sind; zeigt den Fortschritt.
+    /// Edit: render the edit right where the record buttons are in Record; shows the progress.
     fn export_edit_button(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let label = match &self.editor.export.status {
-            crate::export_view::ExportStatus::Exporting(progress, _) => format!("{} … {} %", tr("Exportiere", "Exporting"), (progress.fraction() * 100.0) as i32),
-            _ => tr("Schnitt exportieren …", "Export Edit …").to_string(),
+            crate::export_view::ExportStatus::Exporting(progress, _) => format!("{} … {} %", tr("Rendern", "Rendering"), (progress.fraction() * 100.0) as i32),
+            _ => tr("Schnitt rendern …", "Render Edit …").to_string(),
         };
         let enabled = !self.project.edit.is_empty();
         let text = egui::RichText::new(label).font(theme::semibold(13.0)).color(Color32::WHITE);
         let button = egui::Button::new(text).fill(p.accent).corner_radius(13.0).min_size(Vec2::new(0.0, 26.0));
-        if ui.add_enabled(enabled, button).on_hover_text(tr("Den Schnitt als Video- oder Tondatei exportieren (Strg+E)", "Export the edit as a video or audio file (Ctrl+E)")).clicked() {
+        if ui.add_enabled(enabled, button).on_hover_text(tr("Den Schnitt als Video- oder Audiodatei rendern (Strg+E)", "Render the edit as a video or audio file (Ctrl+E)")).clicked() {
             self.editor.export.sheet_open = true;
         }
     }

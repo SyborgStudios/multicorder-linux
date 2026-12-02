@@ -13,6 +13,8 @@ use uuid::Uuid;
 /// Position oder Länge in Ticks zu 1/600 s. Jede angebotene Bildrate teilt 600.
 pub type EditTime = i64;
 pub const TICKS: EditTime = 600;
+/// The highest volume of a clip (louder for quiet recordings, as after normalizing).
+pub const MAX_CLIP_GAIN_DB: f64 = 24.0;
 pub const FRAME_RATES: [u32; 5] = [24, 25, 30, 50, 60];
 
 pub fn seconds(t: EditTime) -> f64 {
@@ -86,6 +88,9 @@ pub struct MediaItem {
     pub audio_tracks: Vec<AudioTrackInfo>,
     pub take_id: Option<Uuid>,
     pub output_id: Option<Uuid>,
+    /// Recordings: where on the take's clock the file begins (later than 0 when its output joined
+    /// the take while it was running).
+    pub take_offset: EditTime,
 }
 
 impl Default for MediaItem {
@@ -111,6 +116,7 @@ impl MediaItem {
             audio_tracks: Vec::new(),
             take_id: None,
             output_id: None,
+            take_offset: 0,
         }
     }
     pub fn has_video(&self) -> bool {
@@ -323,7 +329,7 @@ pub struct EditClip {
     pub link_id: Option<Uuid>,
     #[serde(default = "yes")]
     pub is_enabled: bool,
-    /// Pegel (−60 … 0 dB).
+    /// Pegel (−60 … +24 dB).
     #[serde(default)]
     pub gain_db: f64,
     #[serde(default)]
@@ -1385,7 +1391,7 @@ impl EditTimeline {
             let len = c.duration;
             c.fade_in = c.fade_in.max(0).min(len);
             c.fade_out = c.fade_out.max(0).min(len - c.fade_in);
-            c.gain_db = c.gain_db.clamp(MIN_GAIN_DB, 0.0);
+            c.gain_db = c.gain_db.clamp(MIN_GAIN_DB, MAX_CLIP_GAIN_DB);
         }
 
         self.scenes.retain(|s| s.time >= 0);
@@ -1400,8 +1406,9 @@ impl EditTimeline {
 
     // ---------- Aufnahmen übernehmen ----------
 
-    /// Legt alle Dateien einer Aufnahme ans Ende. Sie liefen auf einer gemeinsamen Uhr, also
-    /// bleibt Datei-Zeit 0 überall an derselben Stelle (synchron). Nichts, wenn schon vorhanden.
+    /// Puts all files of a take at the end. They ran on one common clock, so each file's time 0
+    /// goes to its place on that clock (the start of the take, or later for an output that joined
+    /// the take) – that keeps them in sync. Nothing if the take is there already.
     pub fn append_take(&mut self, items: &[MediaItem], take_id: Uuid) -> Vec<Uuid> {
         if self.imported_takes.contains(&take_id) || items.is_empty() {
             return Vec::new();
@@ -1414,38 +1421,47 @@ impl EditTimeline {
         let position = self.frame_ceil(self.duration());
         let mut ordered: Vec<&MediaItem> = items.iter().filter(|i| i.has_video()).collect();
         ordered.extend(items.iter().filter(|i| !i.has_video() && i.has_audio()));
-        // Die Aufnahme beginnt mit dem frühesten Material; jede Datei behält ihren Versatz.
+        // In the order of the take (stable): an output's later file goes on from the end of its earlier one.
+        ordered.sort_by_key(|i| i.take_offset);
+        // The take begins with its earliest material; each file keeps its place on the take's
+        // clock (one whose output joined later begins further on).
         let first_material = ordered
             .iter()
-            .map(|i| if i.has_video() && i.has_audio() { i.video_start.max(i.audio_start) } else if i.has_video() { i.video_start } else { i.audio_start })
+            .map(|i| i.take_offset + if i.has_video() && i.has_audio() { i.video_start.max(i.audio_start) } else if i.has_video() { i.video_start } else { i.audio_start })
             .min()
             .unwrap_or(0);
         let mut created: Vec<EditClip> = Vec::new();
-        let mut placed_sources: Vec<HashSet<Uuid>> = Vec::new();
+        let mut placed_sources: Vec<(Option<Uuid>, HashSet<Uuid>)> = Vec::new();
         let mut audio_index = 0;
         let mut video_index = 0;
         let mut first_track: Option<Uuid> = None;
+        // An output that went on in a new file during the take keeps its tracks.
+        let mut video_track_of_output: HashMap<Uuid, usize> = HashMap::new();
+        let mut audio_tracks_of_output: HashMap<Uuid, (usize, usize)> = HashMap::new();
         for item in ordered {
             if self.media(item.id).is_none() {
                 self.media.push(item.clone());
             }
             let matches = !item.has_video() || (item.aspect() < 1.0) == (self.settings.aspect() < 1.0);
-            // Datei im anderen Format: eigene, ausgeblendete Spur über dem Rest.
-            let track_index = if matches { video_index } else { video_index.max(self.track_ids(TrackKind::Video).len()) };
             let enabled: Vec<&AudioTrackInfo> = item.audio_tracks.iter().filter(|a| a.is_enabled).collect();
-            let mut clips = self.make_clips(item, position, track_index, audio_index);
+            let own_video_track = item.output_id.and_then(|o| video_track_of_output.get(&o).copied());
+            let own_audio_tracks = item.output_id.and_then(|o| audio_tracks_of_output.get(&o).copied()).filter(|(_, count)| *count >= enabled.len()).map(|(index, _)| index);
+            // Datei im anderen Format: eigene, ausgeblendete Spur über dem Rest.
+            let track_index = own_video_track.unwrap_or(if matches { video_index } else { video_index.max(self.track_ids(TrackKind::Video).len()) });
+            let mut clips = self.make_clips(item, position, track_index, own_audio_tracks.unwrap_or(audio_index));
             let offset = clips.first().map(|c| c.source_start).unwrap_or(0);
             for c in clips.iter_mut() {
-                c.start = position + offset - first_material;
+                c.start = position + item.take_offset + offset - first_material;
             }
-            // Dasselbe Mikrofon in zwei Dateien: nur die erste klingt.
+            // The same microphone in two files: only the first sounds (the files one output wrote
+            // one after the other all sound).
             let mut k = 0;
             for c in clips.iter_mut().filter(|c| c.content.track_kind() == TrackKind::Audio) {
                 let sources: HashSet<Uuid> = enabled.get(k).map(|a| a.source_ids.iter().copied().collect()).unwrap_or_default();
-                if !sources.is_empty() && placed_sources.contains(&sources) {
+                if !sources.is_empty() && placed_sources.iter().any(|(output, placed)| *placed == sources && (output.is_none() || *output != item.output_id)) {
                     c.is_enabled = false;
                 } else if !sources.is_empty() {
-                    placed_sources.push(sources);
+                    placed_sources.push((item.output_id, sources));
                 }
                 k += 1;
             }
@@ -1453,13 +1469,24 @@ impl EditTimeline {
                 if let Some(v) = clips.iter().find(|c| c.content.track_kind() == TrackKind::Video).map(|c| c.track_id) {
                     if matches {
                         first_track = first_track.or(Some(v));
-                        video_index = track_index + 1;
+                        if own_video_track.is_none() {
+                            video_index = track_index + 1;
+                        }
                     } else {
                         self.update_track(v, |t| t.is_off = true);
                     }
                 }
+                if let (Some(output), None) = (item.output_id, own_video_track) {
+                    video_track_of_output.insert(output, track_index);
+                }
             }
-            audio_index += clips.iter().filter(|c| c.content.track_kind() == TrackKind::Audio).count();
+            let audio_count = clips.iter().filter(|c| c.content.track_kind() == TrackKind::Audio).count();
+            if own_audio_tracks.is_none() {
+                if let (true, Some(output)) = (audio_count > 0, item.output_id) {
+                    audio_tracks_of_output.insert(output, (audio_index, audio_count));
+                }
+                audio_index += audio_count;
+            }
             created.extend(clips.iter().cloned());
             self.overwrite(clips);
         }

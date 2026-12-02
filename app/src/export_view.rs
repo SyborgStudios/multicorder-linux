@@ -1,5 +1,5 @@
-//! Export-Bereich (Mac: `UI/Export/ExportView.swift`, `ProjectFiles.swift`): links den Schnitt
-//! exportieren und Loom, rechts alle Dateien des Projekts (Aufnahmen und Exporte).
+//! Export-Bereich (Mac: `UI/Export/ExportView.swift`): on the left the edit is rendered, on the
+//! right are all files of the project (recordings and exports).
 
 use crate::app::App;
 use crate::editor::timecode;
@@ -34,7 +34,7 @@ pub struct ExportState {
     /// Untertitel als SRT neben die Datei legen
     pub saves_captions: bool,
     pub status: ExportStatus,
-    /// Schnitt → „Exportieren …“: die Einstellungen in einem Fenster über der Zeitleiste
+    /// Edit → "Render Edit …": die Einstellungen in einem Fenster über der Zeitleiste
     pub sheet_open: bool,
     /// Eine Datei dieses Namens gibt es schon: ersetzen oder beide behalten?
     existing: Option<PathBuf>,
@@ -106,6 +106,22 @@ impl ExportState {
     pub fn rescan(&mut self) {
         self.scanned = None;
     }
+
+    /// Another project is open: the rendered files and the folder chosen were the last one's (a
+    /// rendering still running finishes and stays listed).
+    pub fn forget_project(&mut self) {
+        self.sheet_open = false;
+        self.existing = None;
+        if matches!(self.status, ExportStatus::Exporting(..)) {
+            return;
+        }
+        self.status = ExportStatus::Idle;
+        self.name.clear();
+        self.exported.clear();
+        self.destination = None;
+        self.files.clear();
+        self.scanned = None;
+    }
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, icon: &str, color: Color32, title: &str, body: impl FnOnce(&mut egui::Ui)) {
@@ -134,16 +150,7 @@ fn reveal(path: &Path) {
     mc_engine::platform::reveal(path);
 }
 
-fn loom(path: &Path) {
-    // Loom bietet keinen direkten Upload: Bibliothek öffnen und die Datei zeigen.
-    mc_engine::platform::open("https://www.loom.com/looms/videos");
-    reveal(path);
-}
-
-fn file_buttons(ui: &mut egui::Ui, path: &Path, video: bool) {
-    if video && ui.button(format!("{}  Loom", ph::VIDEO)).on_hover_text(tr("Loom-Bibliothek öffnen und die Datei zeigen – dort „Upload Video“ wählen", "Open your Loom library and show the file – choose “Upload Video” there")).clicked() {
-        loom(path);
-    }
+fn file_buttons(ui: &mut egui::Ui, path: &Path) {
     if ui.button(ph::FOLDER).on_hover_text(tr("Im Dateimanager zeigen", "Show in File Manager")).clicked() {
         reveal(path);
     }
@@ -161,29 +168,16 @@ pub fn show(app: &mut App, ctx: &egui::Context, _frame: &eframe::Frame, p: &Pale
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 export_card(app, ui, p);
-                ui.add_space(16.0);
-                card(ui, p, ph::VIDEO, Color32::from_rgb(0x62, 0x5D, 0xF5), "Loom", |ui| {
-                    ui.label(tr(
-                        "Wähle „Loom“ neben einem Video: Multicorder öffnet deine Loom-Bibliothek und zeigt die Datei im Dateimanager – zieh sie in „New Video“ → „Upload Video“.",
-                        "Choose “Loom” next to a video: Multicorder opens your Loom library and shows the file in the file manager – drag it into “New Video” → “Upload Video”.",
-                    ));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(tr("Loom bietet Apps keinen direkten Upload. Hochladen braucht einen Loom-Business-Tarif; Videos bis 4 GB, 4K und 60 fps.", "Loom offers apps no direct upload. Uploading needs a Loom Business plan; videos up to 4 GB, 4K and 60 fps.")).font(theme::regular(11.0)).color(p.secondary));
-                    ui.add_space(6.0);
-                    if ui.button(tr("Loom-Bibliothek öffnen", "Open Loom Library")).clicked() {
-                        mc_engine::platform::open("https://www.loom.com/looms/videos");
-                    }
-                });
             });
         });
     egui::CentralPanel::default().frame(egui::Frame::new().fill(p.canvas).inner_margin(egui::Margin::symmetric(20, 16))).show(ctx, |ui| files(app, ui, p, ctx));
 }
 
 fn export_card(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
-    card(ui, p, ph::FILM_STRIP, p.accent, tr("Schnitt exportieren", "Export the Edit"), |ui| export_form(app, ui, p));
+    card(ui, p, ph::FILM_STRIP, p.accent, tr("Schnitt rendern", "Render the Edit"), |ui| export_form(app, ui, p));
 }
 
-/// Schnitt → „Exportieren …“ (Strg+E): dieselben Einstellungen in einem Fenster über der Zeitleiste.
+/// Edit → "Render Edit …" (Ctrl+E): dieselben Einstellungen in einem Fenster über der Zeitleiste.
 pub fn sheet(app: &mut App, ctx: &egui::Context, p: &Palette) {
     let frame = egui::Frame::popup(&ctx.style()).fill(p.window).inner_margin(20.0).corner_radius(12.0);
     let modal = egui::Modal::new(egui::Id::new("export-sheet")).frame(frame).show(ctx, |ui| {
@@ -191,7 +185,7 @@ pub fn sheet(app: &mut App, ctx: &egui::Context, p: &Palette) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
             widgets::icon_tile(ui.painter(), r, p.accent, ph::EXPORT, 8.0, 16.0);
-            ui.label(egui::RichText::new(tr("Schnitt exportieren", "Export the Edit")).font(theme::semibold(16.0)));
+            ui.label(egui::RichText::new(tr("Schnitt rendern", "Render the Edit")).font(theme::semibold(16.0)));
         });
         ui.add_space(12.0);
         export_form(app, ui, p);
@@ -299,7 +293,7 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 if let Some(l) = outcome.loudness.filter(|l| l.after.is_finite()) {
                     ui.label(egui::RichText::new(format!("{} {:.1} LUFS · True Peak {:.1} dB", tr("Lautheit", "Loudness"), l.after, l.true_peak)).font(theme::regular(11.0)).color(p.secondary));
                 }
-                ui.horizontal(|ui| file_buttons(ui, &outcome.path, !app.editor.export.format.is_audio_only()));
+                ui.horizontal(|ui| file_buttons(ui, &outcome.path));
             }
             ExportStatus::Failed(err) => {
                 if err != "cancelled" {
@@ -310,7 +304,13 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         }
         ui.add_space(6.0);
         let again = matches!(app.editor.export.status, ExportStatus::Finished(_));
-        let label = if again { tr("Erneut exportieren", "Export Again") } else { tr("Exportieren", "Export") };
+        let label = if again {
+            tr("Erneut rendern", "Render Again")
+        } else if app.editor.export.format.is_audio_only() {
+            tr("Audio rendern", "Render Audio")
+        } else {
+            tr("Video rendern", "Render Video")
+        };
         let button = egui::Button::new(egui::RichText::new(format!("{}  {label}", ph::EXPORT)).color(Color32::WHITE).font(theme::semibold(13.0))).fill(p.accent).corner_radius(16.0).min_size(Vec2::new(ui.available_width(), 32.0));
         if ui.add_enabled(!exporting && !tl.is_empty(), button).clicked() {
             export_pressed(app);
@@ -569,15 +569,12 @@ fn files(app: &mut App, ui: &mut egui::Ui, p: &Palette, ctx: &egui::Context) {
                         ui.label(egui::RichText::new(format!("{} · {}", human_size(f.size), date.format("%d.%m.%Y, %H:%M"))).font(theme::regular(11.0)).color(p.secondary));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // rechts nach links: Abspielen, Ordner, Loom
+                        // rechts nach links: Abspielen, Ordner
                         if ui.button(ph::PLAY).on_hover_text(tr("Abspielen", "Play")).clicked() {
                             open_path(&f.path);
                         }
                         if ui.button(ph::FOLDER).on_hover_text(tr("Im Dateimanager zeigen", "Show in File Manager")).clicked() {
                             reveal(&f.path);
-                        }
-                        if video && ui.button(format!("{}  Loom", ph::VIDEO)).clicked() {
-                            loom(&f.path);
                         }
                     });
                 });

@@ -45,7 +45,7 @@ chmod +x "$SANDBOX/bin/xdg-open"
 PATH=$SANDBOX/bin:$PATH
 
 # Where the buttons are in the sandbox's window (1058 × 692 points)
-record="click 225 49"; stop="click 300 49"
+record="click 453 49"; stop="click 529 49"
 menu_file="click 18 13"; menu_open="click 33 112"; menu_save_as="click 42 168"
 menu_choose_folder="click 95 248"; menu_show_recordings="click 107 276"
 waiting_cancel="click 660 376"

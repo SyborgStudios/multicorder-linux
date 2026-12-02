@@ -46,6 +46,17 @@ impl LibraryItem {
         }
     }
 
+    /// What tells this row of the library from every other. The name alone does not: a webcam
+    /// can be listed under "Cameras" and under "Microphones" with the same name – if both rows
+    /// shared one id, only the lower one would react to the pointer, to clicks and to dragging.
+    pub fn key(&self) -> String {
+        match self {
+            LibraryItem::Kind(k) => format!("kind:{k:?}"),
+            LibraryItem::Camera(d) => format!("camera:{}", d.id),
+            LibraryItem::Microphone(d) => format!("microphone:{}", d.id),
+        }
+    }
+
     /// Schon auf der Fläche?
     fn on_canvas(&self, p: &Project) -> bool {
         p.nodes.iter().any(|n| match self {
@@ -69,7 +80,7 @@ fn header(ui: &mut egui::Ui, text: &str, p: &Palette) {
 fn row(app: &mut App, ui: &mut egui::Ui, item: LibraryItem, title: &str, detail: Option<&str>, p: &Palette) {
     let kind = item.kind();
     let on_canvas = item.on_canvas(&app.project);
-    let id = ui.id().with(title).with(detail);
+    let id = ui.id().with(item.key());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), if detail.is_some() { 36.0 } else { 28.0 }), Sense::hover());
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     if resp.hovered() {
@@ -184,4 +195,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         });
     });
     let _ = Color32::WHITE;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_webcam_and_its_microphone_are_two_rows() {
+        let device = DeviceRef { id: "usb-046d_C270".into(), name: "C270 HD WEBCAM".into() };
+        let camera = LibraryItem::Camera(device.clone());
+        let microphone = LibraryItem::Microphone(device.clone());
+        assert_ne!(camera.key(), microphone.key(), "same name, same hardware: still two rows");
+        // two webcams of the same make differ in their device id
+        let second = LibraryItem::Camera(DeviceRef { id: "usb-046d_C270-2".into(), name: device.name.clone() });
+        assert_ne!(camera.key(), second.key());
+        assert_ne!(LibraryItem::Kind(NodeKind::TestPattern).key(), LibraryItem::Kind(NodeKind::TestTone).key());
+        // the two entries the desktop's own dialog answers are rows of their own as well
+        assert_ne!(LibraryItem::Kind(NodeKind::Screen).key(), LibraryItem::Kind(NodeKind::Window).key());
+    }
 }

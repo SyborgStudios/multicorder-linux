@@ -1,6 +1,6 @@
 # What was checked on Linux, and how
 
-State of 30 November 2026. Every line under "Checked" was run on the machine below and measured
+State of 2 December 2026. Every line under "Checked" was run on the machine below and measured
 or looked at; nothing is listed there because it compiles. What could not be run is at the end.
 
 **Machine:** Intel Core i3-8100T (4 cores), UHD Graphics 630, Logitech C270 webcam, RØDE NT1 5th
@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-211 automated tests pass (`cargo test`): 112 of the project model (ported from the Mac's), 82 of
-the engine, 17 of the app. One engine test uploads pictures to the real graphics card and reads
+228 automated tests pass (`cargo test`): 126 of the project model (ported from the Mac's), 84 of
+the engine, 18 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 ### Recording
@@ -166,6 +166,120 @@ seen to keep delivering pictures (their counts rise from status to status):
 
 The stand-ins are removed at the end; the default input and output of the desktop were the same
 before and after.
+
+### Outputs that join a running take (2 December)
+
+A file output added or wired up while a take is recorded starts a file of its own right then;
+the edit puts the file where it joined. Ported from the Mac's 1.1 (and the Windows port of it).
+
+The engine by itself, `cargo run --release -p mc-engine --example join_take`: one output records
+test picture and tone from the start; after 2 s a second one joins with sound only; after 3.5 s
+it gets the picture too; after 5.5 s a third joins and is deleted again after 7 s; stop after
+8.5 s. The trial fails by itself when any of this does not hold. Eleven runs, all pass:
+
+| | Result |
+|---|---|
+| Files written | four: the first from 0.00 s of the take, the second output's sound file (M4A) from 2.00…2.01 s, its file with picture and sound from 3.51 s, the third output's from 5.51 s |
+| How long joining holds up the caller | 2 to 10 ms (the encoder on the graphics card is ready in about 10 ms) |
+| Pictures the running files lose while another one joins | **none**, in any run |
+| Picture − sound inside each file | +0…+1 ms, in the joined ones too |
+| Beeps of every joined file against the first file's, on the clock of the take (the file's own time plus where it joined) | **±0 ms** |
+| Flashes, the same way | −1…+1 ms |
+| The two files of the output that went on in a new one | the first one's sound reaches 5 to 13 ms past the beginning of the second one's – the padding of its last AAC frame (a frame is 21 ms), not sound that is there twice; in the edit the two lie one after the other on the same track |
+| The deleted output's file | ends where it was deleted: picture to about 7.0 s, sound 0.15 s earlier (it is mixed that much behind real time and no longer arrives) |
+| The first pictures of joined files | the test picture (brightness 113 in each of the first four pictures of six files), no black or stale picture |
+
+(A beep that is sounding when a file begins is found where the file begins, not where the beep
+began: the first version of the trial took that for 35 ms of error. It leaves such beeps out now.)
+
+With the encoders on the processor instead (`MULTICORDER_H264_ENCODER=x264enc` and
+`openh264enc`), two runs each, all pass with the same figures: joining takes 2 to 10 ms, no
+picture dropped, picture − sound +0…+2 ms, beeps ±0 ms and flashes within 1 ms of the first
+file's. (That the encoder asked for wrote the files: x264's carry its mark, OpenH264's are
+"Constrained Baseline" where the graphics card writes "High".)
+
+The Windows port had to let twelve pictures instead of four wait for a file's writer, because
+starting another encoder there stalls the graphics card for 0.3 s. Nothing of the kind shows
+here – an encoder is ready in 10 ms and the running files lose nothing –, so the four stay.
+
+In the app, `tools/workflow-test.sh` (63 checks, all pass) does it with the real buttons'
+doing – a file output added while recording, wired to the tone, then to the picture, a third
+one added, wired to the picture and deleted – and asks ffprobe what is in the files:
+
+| | Result |
+|---|---|
+| While only its sound is wired | the new output writes an M4A of its own, "from 2.27 s into the take" |
+| Given the picture too | it goes on in an MP4 from 4.05 s; the M4A is 1.79 s long – it ends where the MP4 begins |
+| The files | the first: picture and sound, 10.06 s, the length of the take; the joined output's second file: picture and sound, 6.02 s, to the end of the take; the output wired to the picture alone: a picture only, 1.80 s; no picture dropped in any |
+| The first picture of the joined file | the program picture: grey bar on the left, blue on the right |
+| Its flashes, counted on the take's clock | all six within 1 ms of one of the first file's ten |
+| "Cut Now" | the first file at 0.00 s, the joined output's sound at 2.27 s and, on the same track, at 4.05 s, its picture at 4.05 s, the deleted output's file at 6.47 s – each where it joined. The joined output's sound is the first file's over again and is switched off, in both its files alike |
+| The saved project | the take's log knows what all three outputs recorded, the deleted one's too; the edit keeps where each file joined |
+
+Looked at as pictures: the canvas while three files are written, the banner after the take, the
+edit with the joined files on tracks of their own, each beginning where it joined.
+
+### Normalize Audio (2 December)
+
+`tools/workflow-test.sh`, on a take of the test tone (a beep every second: the app measures it
+at −25.0 LUFS with peaks at −17.1…−17.7 dBFS). ffmpeg's own meters (`ebur128`, `volumedetect`)
+judge the rendered files:
+
+| | Result |
+|---|---|
+| By loudness to −16 LUFS, each clip | the clip is set to +9.0 dB; the edit rendered to WAV measures **−16.0 LUFS** |
+| Ctrl+Z | one step: back to 0 dB |
+| The clip split in two, one half selected, by peak to −20 dBFS | only that half changes (−2.3 dB in one run, −3.2 dB in another: the beeps' peaks differ a little from take to take) |
+| Nothing selected, by loudness to −16 LUFS, all together | both halves go up by the same amount (10.0 dB; 10.3 dB) and stay as far apart as they were (2.3 dB; 3.2 dB) |
+| By peak to −6 dBFS, each clip | the highest sample of the rendered WAV is at **−6.0 dBFS** |
+| To −5 LUFS (+20 dB) | the app says the peaks of both clips now go over full scale; rendered "as recorded" they stop at 0.0 dBFS |
+| The ways in | Edit › Normalize Audio …, a clip's right-click menu and "Normalize …" in the inspector each open the sheet; its button measures, sets the clips and closes it; Escape closes it |
+
+The clip's label on the timeline reads "· +10 dB", its volume in the inspector goes to +24 dB.
+Looked at as pictures, in English and in German: the sheet, the clip's menu, the notice
+"Normalized 1 clip(s)."
+
+### New projects (2 December)
+
+`tools/workflow-test.sh` and the File menu's entries in `tools/tour-test.sh`, the dialog's field
+typed into and its buttons clicked:
+
+- "New Project …" asks for a name and suggests the next "Untitled Project N" that is no folder
+  yet, selected, so that typing replaces it. Escape, Cancel and a click outside leave the
+  project as it was, the take on its timeline included.
+- While a take is recorded, and after Stop until its files are closed, the entry is greyed out
+  and asking by script is refused (asked two seconds into a take, and right after Stop).
+- A name whose folder holds recordings already gets a number: "Measuring" becomes "Measuring 2",
+  a notice says so, the folder is made at once, and the first take lands in it; the folder of
+  the project before holds what it held.
+- The new project starts with an empty edit and no take to cut ("Cut Now" is gone with the
+  project it belonged to); the working copy saved at the end is the new, empty project.
+- "New from Template" asks the same question and builds the template under that name (all five,
+  with the real camera and microphones).
+- A template chosen on an empty canvas builds its nodes in the open project: name and edit stay.
+- Looked at as pictures, in English and in German: the question on a canvas with nodes and what
+  it leaves behind, the notice about the name.
+
+### Smaller things that came along (2 December)
+
+- The toolbar begins with Record | Edit | Export, which stay in place in every mode; the record
+  buttons follow them in Record, and elsewhere only while a recording runs. Each of the three
+  modes and Record, Pause and Stop are clicked where they are now (`tour-test`).
+- "Export Edit …" is "Render Edit …" (File menu, toolbar, sheet, its button "Render Video" or
+  "Render Audio", the list of shortcuts); the hand-off to Loom is gone from the Export tab.
+- The Mini Control is 376 × 322 points, as on the Mac (344 for its content, 16 around it), its
+  preview 16:9 across that width – the compositor reports the window at that size, and the
+  picture of it shows the whole transport row with room on both sides.
+- A camera and a microphone of the same name are two rows of the library (from the Windows
+  port's 1.1.1, where a webcam's two rows shared one id). Tried with a stand-in camera and a
+  stand-in microphone, both called "Twin-Device", and the app built both ways: as it was, a
+  double-click on the camera's row added nothing, and one on the microphone's row added a
+  camera *and* a microphone; now each row adds its own node.
+- Recording while in the edit, in German, in a window 1058 points wide: the toolbar's row –
+  the three modes, the record buttons, "Schnitt rendern …", "Smart-Schnitt …" – is wider than
+  the 640 points it was given and ran under the button at the window's right edge. The row now
+  begins further left when it would not fit, and only then; everywhere else the three modes
+  stay where they were (the tour clicks them at the same places in every mode).
 
 ### Check Sync
 
@@ -343,7 +457,9 @@ for 38 s then: 1143 pictures in each of the two files, 30.0 a second.)
 
 `tools/tour-test.sh` goes over the interface with the pointer to find whatever else might end
 the program – judged only by this: the app does every step, ends by itself, and no thread
-leaves last words in the crash log. 22 runs of the app, 78 checks, all pass:
+leaves last words in the crash log. 22 runs of the app, 91 checks, all pass (2 December; since
+then some clicks are judged by what they do, too: the three modes, Record, Pause and Stop, the
+question for a new project's name with its two buttons, "Normalize Audio …" and "Render Edit …"):
 every kind of node added, each with its inspector drawn; every entry of the View, Help,
 Window, Recording, File and Edit menus, the five templates with the real camera and
 microphones among them; the toolbar's buttons, Record, Pause and Stop, the three modes, the
@@ -510,6 +626,21 @@ pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive
 
 ### Flatpak
 
+**A bundle built from the code of 2 December** (not a release: it still calls itself 0.3.0;
+kept as `dist/multicorder-dev.flatpak`), installed into a new, empty Flatpak installation and
+run there by `tools/flatpak-test.sh`, which has a part for what came that day – 68 checks, all
+pass, four minutes. Everything the rig did on 0.3.0 (below) holds: the selftest at 180 of 180
+pictures and +0…+1 ms, the first recording into a folder that is asked for, snapshots, the
+dialogs, a screen, the virtual camera and microphone. New, inside the sandbox, where the
+recordings folder is the document portal's:
+
+- a file output added 3.6 s into a take and wired to tone and picture writes its files into
+  the project's folder outside the sandbox – an M4A for the moment it had sound only, then a
+  1080p film of 3.2 s –, and "Cut Now" puts the film at 3.62 s;
+- the take is read back through the portal to be measured: −25.0 LUFS, its clip set to +9.0 dB;
+- "New Project …" with a name that has recordings: "Measuring 2", its folder made through the
+  portal next to the first one, and its first take is in it.
+
 **The bundle of release 0.3.0** (30 November, built from the commit the release is tagged at),
 tried as somebody gets it who downloads the file:
 
@@ -637,6 +768,21 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
   as the banner after a take does).
 - The eye in the edit's scene inspector, clicked there: it is the same control as in the live
   panel, where it was.
+- **An output joining a take with a real camera and microphone, by hand.** What was run uses
+  the test picture and tone (they are what makes a millisecond visible), and a script that
+  adds and wires the output. Dragging the cable while the red dot is on was not done by a hand.
+- An output joining while three 1080p files are already being written – the load this computer
+  just carries (see "Several files at once"). Joining with HEVC, and into MOV.
+- Joining on a graphics card whose encoder takes long to start (the Windows port met 0.3 s on
+  Quick Sync and lets twelve pictures wait instead of four): here an encoder is ready in 10 ms.
+  `join_take` fails on any picture a running file loses, so it shows on such a machine.
+- A stream added while a take runs: it does not go live by itself, as on the Mac – not tried.
+- **Normalize Audio on speech and music.** The beeps of the test tone were measured; ffmpeg
+  agrees with the app on them to a tenth of a decibel. Several takes of different loudness
+  brought "all together", and a clip that needs more than +24 dB, are covered by the model's
+  tests only.
+- The question for a new project's name with a real keyboard – typed by a script here, the
+  text handed to the field as the keyboard would – and with an input method (accents, CJK).
 - Devices being unplugged and plugged back in.
 - Everything else on other desktops (GNOME, KDE Plasma, Sway) and other graphics cards (AMD,
   NVIDIA).
@@ -820,3 +966,24 @@ Found by running, not by reading:
 - The install script took a package name that Debian 12 merely knows for one it can install.
 - In the Flatpak the panel icon failed: it answers under a bus name of its own, which a sandbox
   has to be told to allow.
+- (2 December) The trial for outputs that join a take reported a beep 35 ms off in a file that
+  joined: the file began while the beep was sounding, and the beep was found where the file
+  begins. The trial was wrong, not the file; it leaves out beeps and flashes in a file's first
+  150 ms now.
+- A script asked "what came of the sync check?" in the very frame the check finished, and got
+  the answer with the line about the screens empty – once in some dozen runs, and that run of
+  `sync-test` failed. The result is printed a frame later now, when how it flashed is known.
+- Two rows of the library with the same name – a webcam's camera and its microphone, on
+  devices that name both alike – shared one id (found on Windows, in use). With stand-ins of
+  one name it showed here as well: the camera's row did not react at all, and a double-click on
+  the microphone's row added a camera and a microphone. A first comparison of old and new
+  did not show it – it clicked both rows and only looked at the end, where both builds had a
+  camera and a microphone on the canvas; it looks after each click now.
+- With the three modes moved to the front of the toolbar, a row that is too wide lost its end
+  under the buttons at the window's right edge – in German, while recording in the edit, in a
+  narrow window: "Smart-Schnitt …" was half hidden. (Before, in the same case, it was the
+  modes that ran out.) The row moves left when it has to.
+- Not found by a test, but while writing it: "New Project …" would have been offered again as
+  soon as Stop is pressed, while the take's files are still being closed – answered quickly, the
+  take's "Cut Now" would have turned up in the new project. It waits until the files are closed,
+  and `workflow-test` asks for a new project right after Stop to see that it does.

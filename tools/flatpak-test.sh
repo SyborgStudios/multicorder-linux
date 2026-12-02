@@ -4,10 +4,11 @@
 # recording of two files at once into a folder that is asked for and lies outside the sandbox
 # (it comes in through the document portal); snapshots, by the app's own button step and by the
 # global shortcut; Save As, Open and Import; a screen through the share dialog; the virtual
-# camera and microphone as seen from outside. Runs on the throwaway desktop of
+# camera and microphone as seen from outside; an output that joins a running take, "Normalize
+# Audio" and a new project with its folder. Runs on the throwaway desktop of
 # capture-sandbox.sh, with a home folder of its own, so the installed app's projects and
 # settings – yours – are neither read nor written, and it may run while your app is open.
-# About three minutes:
+# About four minutes:
 #
 #   flatpak install --user dist/multicorder.flatpak
 #   cargo build --release --workspace --bins --examples && tools/capture-sandbox.sh tools/flatpak-test.sh
@@ -97,7 +98,7 @@ picture() { ffprobe -v error -select_streams v:0 -show_entries stream=codec_name
 seconds() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2> /dev/null; }
 
 # Where the buttons are in the sandbox's window (1058 × 692 points)
-record="click 225 49"; stop="click 300 49"
+record="click 453 49"; stop="click 529 49"
 menu_file="click 18 13"; menu_open="click 33 112"; menu_save_as="click 42 168"
 
 echo "== The bundle"
@@ -237,6 +238,26 @@ check "the app offers its microphone" "$out" "status: virtual microphone Some"
 sleep 1
 same "both are gone with the app" "$(cameras) $(microphones)" "$cameras_before $microphones_before"
 no_crash "the virtual camera"
+
+echo "== An output joins the take, the take is normalized, a new project gets a folder of its own"
+# (inside the sandbox the recordings folder is the document portal's: the file of an output that
+# joins, the reading of a take to measure it and a new project's folder all go through it)
+seeded 1
+films_before=$(find "$chosen/Measuring" -name '*.mp4' | wc -l)
+out=$(app --script "wait 3; record; wait 2; add filerecorder; connect testtone filerecorder#2; wait 1.2; connect testpattern filerecorder#2; wait 0.4; status; wait 2.5; stop; idle; cut; idle; normalize loudness -16 each; idle; status; newproject; wait 0.5; type Measuring; wait 0.3; key enter; wait 0.8; status; add testpattern; add filerecorder; connect testpattern filerecorder; wait 1; record; wait 2.5; stop; idle; quit")
+check "the app ran to its end" "$out" "ended with 0"
+same "nothing was complained about" "$(echo "$out" | grep -c '^notice: ')" "0"
+check "an output added while recording writes a file of its own, from where it joined" "$out" "^status: writing “Recording .*\.mp4” for “Recording” from [34]\.[0-9]+ s into the take"
+joined=$(find "$chosen/Measuring" -name 'Recording *.mp4' | head -1)
+check "… which is in the project's folder, outside the sandbox: H.264 in 1080p" "$(picture "${joined:-none}")" "^h264,1920,1080"
+check "… two to four seconds long" "$(seconds "${joined:-none}")" "^[23]\."
+same "… next to the take's first file and the sound it began with" "$(( $(find "$chosen/Measuring" -name '*.mp4' | wc -l) - films_before )) $(find "$chosen/Measuring" -name 'Recording *.m4a' | wc -l)" "2 1"
+check "“Cut Now” puts it where it joined" "$out" "^status: edit track [0-9]+ Video “Recording” [34]\.[0-9]+–"
+check "the take is read to be measured, and its clip set" "$out" "^normalized: 1 changed, 0 skipped, 0 limited, 0 over full scale"
+check "… to −16 LUFS from about −25" "$out" "^status: edit track [0-9]+ Audio “File 1” .*, \+(8|9|10)\.[0-9] dB\$"
+check "a new project under a name that has recordings gets a number, and a folder through the portal" "$out" "^newproject: “Measuring 2”, 0 node\(s\), recordings into Some\(\"$XDG_RUNTIME_DIR/doc/[^/]+/Shows and Takes/Measuring 2\"\)"
+same "its first take is in that folder, outside the sandbox" "$(find "$chosen/Measuring 2" -name '*.mp4' 2> /dev/null | wc -l)" "1"
+no_crash "joining, normalizing, a new project"
 
 [ -n "${FLATPAK_TEST_KEEP:-}" ] || rm -rf "$work"
 echo
