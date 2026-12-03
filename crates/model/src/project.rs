@@ -685,7 +685,8 @@ impl Project {
         if kind.arranges_video() {
             let before = node.composition.layers.len();
             node.composition.sync_sources_fitting(&video, &fitting);
-            if before == 1 && node.composition.layers.len() == 2 && node.composition.preset == Some(LayoutPreset::Single) {
+            // (not with Smart Cut on: it arranges by itself, and `apply` – "chosen by hand" – would switch it off)
+            if before == 1 && node.composition.layers.len() == 2 && node.composition.preset == Some(LayoutPreset::Single) && node.composition.automation.is_none() {
                 let primary = first_screen.or(video.first().copied());
                 node.composition.apply(LayoutPreset::PictureInPicture, primary, true);
             }
@@ -697,7 +698,12 @@ impl Project {
 
     /// Anzahl Ausgaben, Compositings und Prozessoren auf dem längsten Weg davor (für den Latenzausgleich).
     pub fn chain_depth(&self, id: Uuid) -> usize {
-        fn depth(p: &Project, id: Uuid, seen: &mut Vec<Uuid>) -> usize {
+        // `known`: what is found already – without it every way into a node is walked again, and
+        // nodes feeding each other in pairs double the ways with every pair.
+        fn depth(p: &Project, id: Uuid, seen: &mut Vec<Uuid>, known: &mut std::collections::HashMap<Uuid, usize>) -> usize {
+            if let Some(found) = known.get(&id) {
+                return *found;
+            }
             if seen.contains(&id) {
                 return 0;
             }
@@ -709,12 +715,13 @@ impl Project {
                     continue;
                 }
                 let own = usize::from(k.has_program() || k.is_processor());
-                best = best.max(own + depth(p, c.from, seen));
+                best = best.max(own + depth(p, c.from, seen, known));
             }
             seen.pop();
+            known.insert(id, best);
             best
         }
-        depth(self, id, &mut Vec::new())
+        depth(self, id, &mut Vec::new(), &mut std::collections::HashMap::new())
     }
 
     /// Name einer getrennten Tonspur: ein Effekt mit genau einem Eingang heißt wie das, was er bearbeitet.
@@ -764,7 +771,9 @@ impl Project {
             p.canvas_offset = o;
         }
         p.canvas_zoom = v.get("canvasZoom").and_then(|z| z.as_f64()).unwrap_or(1.0).clamp(0.3, 2.0);
-        p.recording_folder_name = v.get("recordingFolderName").and_then(|r| r.as_str()).map(str::to_string);
+        // The name of a folder inside the recordings folder. A file from somewhere else must not
+        // lead out of it with an absolute path or "../..": it is a folder name, or nothing.
+        p.recording_folder_name = v.get("recordingFolderName").and_then(|r| r.as_str()).map(crate::naming::sanitize).filter(|name| !name.is_empty());
         p.edit = v.get("edit").and_then(|e| serde_json::from_value(e.clone()).ok()).unwrap_or_default();
         // Protokolle einzeln: ein unlesbares kostet nur sich selbst
         if let Some(logs) = v.get("takeActivity").and_then(|l| l.as_array()) {

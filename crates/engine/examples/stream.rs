@@ -46,7 +46,8 @@ fn main() -> anyhow::Result<()> {
     }
     p.connect(shown.0, stream, Media::Video).unwrap();
     p.connect(shown.1, stream, Media::Audio).unwrap();
-    mc_engine::credentials::set(&mc_engine::credentials::stream_key_name(stream), &key);
+    let destination = mc_engine::stream_sink::destination(&p.node(stream).unwrap().settings.stream);
+    mc_engine::credentials::set_stream_key(stream, &key, &destination);
     engine.apply(&p);
     std::thread::sleep(Duration::from_secs(1));
     engine.start_recording(&p)?;
@@ -65,6 +66,6 @@ fn main() -> anyhow::Result<()> {
         println!("{} ({:.2} s, {} dropped)", r.path.display(), r.duration, r.dropped_frames);
     }
     println!("Fehler: {errors:?}");
-    mc_engine::credentials::set(&mc_engine::credentials::stream_key_name(stream), "");
+    mc_engine::credentials::set_stream_key(stream, "", "");
     Ok(())
 }

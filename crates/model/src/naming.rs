@@ -4,6 +4,9 @@ use crate::i18n::tr;
 use crate::project::is_untitled;
 use std::path::{Path, PathBuf};
 
+/// The longest folder name `sanitize` leaves, in characters.
+const MAX_NAME: usize = 120;
+
 /// Projektname als Ordnername: „/“ „:“ (und unter Windows \ * ? " < > |) → „-“, getrimmt,
 /// führende Punkte weg, höchstens 120 Zeichen.
 pub fn sanitize(name: &str) -> String {
@@ -12,7 +15,7 @@ pub fn sanitize(name: &str) -> String {
         .map(|c| if matches!(c, '/' | ':' | '\\' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c })
         .collect();
     let trimmed = replaced.trim().trim_start_matches('.').trim();
-    let mut out: String = trimmed.chars().take(120).collect();
+    let mut out: String = trimmed.chars().take(MAX_NAME).collect();
     // Windows mag keine Namen, die mit Punkt oder Leerzeichen enden.
     while out.ends_with('.') || out.ends_with(' ') {
         out.pop();
@@ -43,6 +46,11 @@ pub fn project_folder(project_name: &str, remembered: Option<&str>, bases: &[Pat
 /// yet: `name`, otherwise "name 2", "name 3" …
 pub fn fresh_name(name: &str, base: Option<&Path>) -> String {
     let Some(base) = base else { return name.to_string() };
+    // A name that leaves no folder name (only dots) has no folder of its own to look into –
+    // `base` itself is not it. Its project counts as unnamed (`project_folder`).
+    if sanitize(name).is_empty() {
+        return name.to_string();
+    }
     let is_taken = |candidate: &str| {
         std::fs::read_dir(base.join(sanitize(candidate)))
             .map(|entries| entries.flatten().any(|e| !e.file_name().to_string_lossy().starts_with('.')))
@@ -51,7 +59,16 @@ pub fn fresh_name(name: &str, base: Option<&Path>) -> String {
     if !is_taken(name) {
         return name.to_string();
     }
-    (2..).map(|n| format!("{name} {n}")).find(|c| !is_taken(c)).unwrap()
+    (2u64..)
+        .map(|n| {
+            // The number has to survive `sanitize`'s cut: a long name is shortened to make room
+            // for it, or every candidate would name the same folder and the search never end.
+            let number = format!(" {n}");
+            let stem: String = name.chars().take(MAX_NAME.saturating_sub(number.chars().count())).collect();
+            format!("{}{number}", stem.trim_end())
+        })
+        .find(|c| !is_taken(c))
+        .unwrap()
 }
 
 /// The first "Untitled Project N" that is not in `existing`.

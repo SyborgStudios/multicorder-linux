@@ -10,7 +10,9 @@
 #
 # (Up to 0.2.0 any of these dialogs ended the program, and no test had ever opened one.)
 set -u
-[ -n "${SANDBOX:-}" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
+# (inside the sandbox for real: with only SANDBOX set – left over from looking into a kept one –
+# the app would run on the real desktop, with the real project)
+[ -n "${SANDBOX:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "$SANDBOX/rt" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 app=${MULTICORDER:-$root/target/release/multicorder}
 [ -x "$app" ] || { echo "no app at $app (cargo build --release, or set MULTICORDER)" >&2; exit 2; }
@@ -49,6 +51,8 @@ record="click 453 49"; stop="click 529 49"
 menu_file="click 18 13"; menu_open="click 33 112"; menu_save_as="click 42 168"
 menu_choose_folder="click 95 248"; menu_show_recordings="click 107 276"
 waiting_cancel="click 660 376"
+# "Save the changes?" before another project is opened: Save 529 362, Don't Save 529 390, Cancel 529 418
+dont_save="click 529 390"
 
 echo "== Record with no folder chosen"
 mkdir -p "$SANDBOX/takes"
@@ -137,9 +141,11 @@ check "… and carries that name" "$out" "status: project “My Show” in Some\
 "$root/target/release/examples/seed_project" "$SANDBOX/seed" 3 > /dev/null 2>&1
 cp "$SANDBOX/seed/multicorder/Projects/Current.multicorder" "$SANDBOX/projects/Three Files.multicorder"
 answer "$SANDBOX/projects/Three Files.multicorder"
-out=$(run --demo --script "dialogs on; wait 2; $menu_file; $menu_open; idle; wait 1; status; quit")
+out=$(run --demo --script "dialogs on; wait 2; $menu_file; $menu_open; idle; wait 1; status; $dont_save; wait 1; status; quit")
 check "Open asks for a project file" "$(last_asked)" "open \| Open a Project.*folder False.*filters Multicorder"
-check "the project is the one opened" "$out" "status: project “Three Files”"
+check "the open project has work that is in no file: the app asks what to do with it" "$out" "^open: asking what to do with the open project's unsaved work"
+check "… and waits for the answer" "$(echo "$out" | grep 'status: project' | head -1)" "status: project “Example”"
+check "“Don't Save”: the project is the one opened" "$(echo "$out" | grep 'status: project' | tail -1)" "status: project “Three Files”"
 check "… with its nodes" "$out" "status: node “File 3” \(FileRecorder\)"
 
 echo "== Import … (edit)"
@@ -164,7 +170,8 @@ check "… when Export is pressed" "$out" "exported: $SANDBOX/exports/Example.mp
 
 echo "== A desktop without a file dialog"
 forget_folder
-pkill -f "dialog-answers.py" 2> /dev/null
+# (the sandbox's own one, by its number: a name would also match an editor that has the file open)
+kill "${SANDBOX_DIALOG_ANSWERS:-}" 2> /dev/null
 sleep 0.5
 out=$(run --demo --script "dialogs on; wait 2; $record; idle; wait 3; status; $stop; idle; cut; quit")
 check "the app ran to its end" "$out" "ended with 0"

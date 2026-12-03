@@ -4,6 +4,13 @@ use crate::theme::{self, Palette};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use mc_engine::meters::{to_db, Level};
 
+/// Is a dialog over the window (as of the frame before)? Keys then belong to it and not to what
+/// lies behind – also while none of its fields has the focus, which `wants_keyboard_input` alone
+/// would not tell.
+pub fn modal_is_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// Symbolkachel, flach: einfarbig, weißes Symbol.
 pub fn icon_tile(painter: &egui::Painter, rect: Rect, color: Color32, icon: &str, radius: f32, icon_size: f32) {
     painter.rect_filled(rect, radius, color);

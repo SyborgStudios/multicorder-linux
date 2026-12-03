@@ -466,15 +466,29 @@ fn node(app: &mut App, ui: &mut egui::Ui, id: Uuid, p: &Palette) {
                 let id_key = egui::Id::new(("stream-key", id));
                 let mut key: String = ui.data_mut(|d| d.get_temp(id_key)).unwrap_or_else(|| mc_engine::credentials::get(&key_name).unwrap_or_default());
                 let mut left = false;
+                // Typed into since the field got the keyboard: only then is the key stored anew
+                let id_typed = egui::Id::new(("stream-key-typed", id));
+                let mut typed: bool = ui.data_mut(|d| d.get_temp(id_typed)).unwrap_or(false);
                 labeled(ui, tr("Stream-Schlüssel", "Stream Key"), |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut key).password(true).desired_width(150.0));
                     left = r.lost_focus();
+                    typed |= r.changed();
                     r.changed()
                 });
                 ui.data_mut(|d| d.insert_temp(id_key, key.clone()));
-                // Stored when the field is left: every store is a round trip to the keyring
-                if left && mc_engine::credentials::get(&key_name).unwrap_or_default() != key {
-                    mc_engine::credentials::set(&key_name, &key);
+                // Stored when the field is left: every store is a round trip to the keyring. With
+                // the key goes the server it is for – the one shown above right now.
+                let destination = mc_engine::stream_sink::destination(&s.stream);
+                if left && typed {
+                    mc_engine::credentials::set_stream_key(id, &key, &destination);
+                    typed = false;
+                } else if left && mc_engine::credentials::get(&key_name).unwrap_or_default() != key {
+                    mc_engine::credentials::set_stream_key(id, &key, &destination);
+                }
+                ui.data_mut(|d| d.insert_temp(id_typed, typed));
+                // A key that was entered for another server is not sent to this one: say so here
+                if let mc_engine::credentials::StreamKey::ForAnotherServer(entered_for) = mc_engine::stream_sink::key_for(id, &s.stream) {
+                    ui.label(egui::RichText::new(format!("{}  {}", egui_phosphor::regular::WARNING, mc_engine::credentials::other_server_notice(entered_for.as_deref()))).font(theme::regular(10.5)).color(p.orange));
                 }
                 if s.stream.service == StreamService::Twitch {
                     changed |= labeled(ui, tr("Testmodus (nicht live)", "Test mode (not live)"), |ui| ui.checkbox(&mut s.stream.bandwidth_test, "").changed());

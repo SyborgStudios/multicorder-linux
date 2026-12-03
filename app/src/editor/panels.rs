@@ -611,6 +611,7 @@ fn scene_inspector(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimel
 fn edit_settings(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimeline) {
     let mut s = tl.settings.clone();
     let mut changed = false;
+    let mut colour_only = false;
     section(ui, tr("Schnitt", "Edit"), p, |ui| {
         time_row(ui, tr("Länge", "Length"), tl.duration(), s.frame_rate);
         ui.horizontal(|ui| {
@@ -631,6 +632,7 @@ fn edit_settings(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimelin
         if labeled(ui, tr("Hintergrund", "Background"), |ui| ui.color_edit_button_rgb(&mut rgb).changed()) {
             s.background = Rgb::new(rgb[0] as f64, rgb[1] as f64, rgb[2] as f64);
             changed = true;
+            colour_only = true;
         }
     });
     section(ui, tr("Untertitel", "Captions"), p, |ui| {
@@ -701,7 +703,9 @@ fn edit_settings(app: &mut App, ui: &mut egui::Ui, p: &Palette, tl: &EditTimelin
     });
     if changed {
         let aspect_changed = s.orientation != tl.settings.orientation;
-        app.perform(tr("Format ändern", "Change Format"), None, |tl| {
+        // (dragging in the colour picker changes it with every frame: one undo step, not hundreds)
+        let coalesce = (colour_only && s.orientation == tl.settings.orientation && s.resolution == tl.settings.resolution && s.frame_rate == tl.settings.frame_rate).then_some("edit-background");
+        app.perform(tr("Format ändern", "Change Format"), coalesce, |tl| {
             tl.settings = s;
             if aspect_changed {
                 tl.sync_scenes_to_tracks();

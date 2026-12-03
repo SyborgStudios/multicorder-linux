@@ -456,7 +456,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
                 app.perform(tr("Spur ändern", "Change Track"), None, |tl| tl.update_track(id, |t| t.is_locked = !t.is_locked));
             }
             let head_resp = ui.interact(Rect::from_min_max(rr.min, Pos2::new(off_rect.left() - 2.0, rr.bottom())), ui.id().with(("head", id)), Sense::click());
-            let (audio, usable) = (r.track.kind == TrackKind::Audio, !r.track.is_locked && !r.track.is_off);
+            // (a track without sound clips has nothing to normalize – an empty selection would mean all clips)
+            let has_sound = app.project.edit.clips.iter().any(|c| c.track_id == id && matches!(c.content, ClipContent::Audio { .. }));
+            let (audio, usable) = (r.track.kind == TrackKind::Audio, !r.track.is_locked && !r.track.is_off && has_sound);
             head_resp.context_menu(|ui| {
                 if audio && ui.add_enabled(usable, egui::Button::new(tr("Audio normalisieren …", "Normalize Audio …"))).clicked() {
                     app.select_sound_on_track(id);
@@ -621,8 +623,14 @@ fn draw_clip(app: &App, painter: &egui::Painter, tl: &EditTimeline, c: &EditClip
     if !c.effects.is_empty() {
         name = format!("{} {name}", ph::MAGIC_WAND);
     }
-    if c.gain_db.abs() >= 0.05 && matches!(c.content, ClipContent::Audio { .. }) {
-        name = format!("{name} · {}", mc_model::normalize::gain_text(c.gain_db, 0));
+    if matches!(c.content, ClipContent::Audio { .. }) {
+        // as the inspector's slider says it: silent at the bottom, and a change below half a
+        // decibel is not "0 dB"
+        if c.gain_db <= mc_model::mix::MIN_GAIN_DB {
+            name = format!("{name} · −∞ dB");
+        } else if c.gain_db.abs() >= 0.05 {
+            name = format!("{name} · {}", mc_model::normalize::gain_text(c.gain_db, if c.gain_db.abs() < 0.5 { 1 } else { 0 }));
+        }
     }
     clip_painter.text(Pos2::new(r.left() + 5.0, bar.center().y), egui::Align2::LEFT_CENTER, name, theme::semibold(10.0), Color32::WHITE);
     // Blenden als Dreiecke
@@ -1095,9 +1103,10 @@ fn context_menu(app: &mut App, ui: &mut egui::Ui, at: Pos2) {
     }
 }
 
-/// Tasten des Schnitts (nur wenn kein Textfeld den Fokus hat).
+/// Tasten des Schnitts (nur wenn kein Textfeld den Fokus hat und kein Dialog offen ist: a sheet
+/// such as "Normalize Audio" works on the selection, which Delete or Ctrl+B behind it would change).
 pub fn keys(app: &mut App, ctx: &egui::Context) {
-    if ctx.wants_keyboard_input() {
+    if ctx.wants_keyboard_input() || crate::widgets::modal_is_open(ctx) {
         return;
     }
     let events = ctx.input(|i| i.events.clone());

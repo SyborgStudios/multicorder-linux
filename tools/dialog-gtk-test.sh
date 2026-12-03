@@ -10,7 +10,9 @@
 # Needs xdg-desktop-portal-gtk and wtype, and a Hyprland that can send a key to a window
 # (0.56: send_shortcut). The dialog's English button is pressed by its letter (Alt+S).
 set -u
-[ -n "${SANDBOX:-}" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
+# (inside the sandbox for real: with only SANDBOX set – left over from looking into a kept one –
+# the app would run on the real desktop, with the real project)
+[ -n "${SANDBOX:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "$SANDBOX/rt" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
 [ "${SANDBOX_DIALOGS:-}" = gtk ] || { echo "run me with SANDBOX_DIALOGS=gtk" >&2; exit 2; }
 command -v wtype > /dev/null || { echo "wtype is needed to type into the dialog" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)

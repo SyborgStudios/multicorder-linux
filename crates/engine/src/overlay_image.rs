@@ -107,7 +107,10 @@ fn srgb(c: Rgb) -> [f32; 3] {
 /// Textblock für ein Bild der Größe `pw × ph`; None, wenn es nichts zu zeigen gibt.
 pub fn text_block(s: &TextOverlaySettings, pw: u32, ph: u32) -> Option<Rgba> {
     let mut lines: Vec<Line> = Vec::new();
-    let title_size = (pw.min(ph) as f32 * s.size as f32).max(6.0);
+    // (the inspector offers 3 to 12 % of the picture; a project file may say anything – kept to
+    // what a picture can show, or the block below is asked for at any size)
+    let size = if s.size.is_finite() { (s.size as f32).clamp(0.005, 0.5) } else { 0.06 };
+    let title_size = (pw.min(ph) as f32 * size).max(6.0);
     for t in s.title.lines() {
         if !t.trim().is_empty() {
             lines.push(Line { text: t.trim().to_string(), bold: true, size: title_size });
@@ -143,7 +146,7 @@ pub fn text_block(s: &TextOverlaySettings, pw: u32, ph: u32) -> Option<Rgba> {
     let text_h = metrics.iter().map(|m| m.1 + m.2).sum::<f32>() + spacing * (lines.len() as f32 - 1.0);
     let width = (text_w + 2.0 * padh + stripe).ceil() as u32;
     let height = (text_h + 2.0 * padv).ceil() as u32;
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > 2 * pw.max(1) || height > 2 * ph.max(1) {
         return None;
     }
     // Ebenen: Hintergrund und Text getrennt (vormultipliert), am Ende zusammen
@@ -278,7 +281,8 @@ pub fn logos_folder() -> PathBuf {
 
 /// Logo in Overlay-Größe: Breite = Anteil der Bildbreite, hohe Logos passen zwischen die Ränder.
 pub fn logo(s: &LogoOverlaySettings, pw: u32, ph: u32) -> Option<Rgba> {
-    let file = s.logo.as_ref()?;
+    // (a file name in the logos folder – whatever path a project file may put here)
+    let file = std::path::Path::new(s.logo.as_ref()?).file_name()?;
     let img = image::open(logos_folder().join(file)).ok()?.to_rgba8();
     let m = margin(pw, ph);
     let aspect = img.height() as f32 / img.width().max(1) as f32;

@@ -39,6 +39,8 @@ ndarray = "0.17"
 tract-onnx = "0.23"
 whisper-rs = { version = "0.14", optional = true }
 ureq = { version = "2", features = ["json"] }
+# (already built for TLS; here for the checksum of the downloaded speech model)
+ring = "0.17"
 # reading where a folder from the document portal really is (an extended attribute)
 libc = "0.2"
 # The PulseAudio protocol in Rust (no C library): asks the sound server whether a program is

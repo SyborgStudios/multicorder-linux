@@ -2294,6 +2294,7 @@ dependencies = [
  "png 0.17.16",
  "pollster",
  "pulseaudio",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

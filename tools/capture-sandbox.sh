@@ -223,6 +223,7 @@ dialogs=
 if [ -e "$SANDBOX/dialog" ]; then
     python3 "$(dirname "$0")/dialog-answers.py" > "$SANDBOX/dialog-answers.log" 2>&1 &
     dialogs=$!
+    export SANDBOX_DIALOG_ANSWERS=$dialogs
 fi
 sleep 1
 "$(find_portal xdg-desktop-portal)" > "$SANDBOX/portal.log" 2>&1 &

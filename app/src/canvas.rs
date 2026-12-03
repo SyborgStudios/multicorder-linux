@@ -41,6 +41,8 @@ pub struct CanvasState {
     /// just far enough to show it whole
     pub reveal: Option<Uuid>,
     renaming: Option<(Uuid, String)>,
+    /// The renaming has just begun: its field gets the keyboard, once
+    rename_started: bool,
     context: Option<Selection>,
     /// The pointer is over something in a node that takes clicks itself (the power button)
     over_control: bool,
@@ -57,6 +59,7 @@ impl CanvasState {
             rearrange_requested: false,
             reveal: None,
             renaming: None,
+            rename_started: false,
             context: None,
             over_control: false,
         }
@@ -275,7 +278,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
         } else {
             app.canvas.drag = Some(Drag::Pan);
             app.selection = Selection::None;
-            app.canvas.renaming = None;
+            // (a renaming ends by itself: its field loses the keyboard, and the name is taken)
         }
     }
     if primary_down {
@@ -365,7 +368,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
     }
 
     // Doppelklick: Ausgabe → Live-Bereich, sonst umbenennen
-    if bg.double_clicked() || ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+    // (the pointer has to be on the canvas itself: a node also lies – unseen – where a panel or a
+    // dialog covers the canvas, and a double-click on a fader or a word there is not meant for it)
+    let on_canvas = pointer.is_some_and(|ptr| rect.contains(ptr)) && ui.rect_contains_pointer(rect);
+    if bg.double_clicked() || (on_canvas && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))) {
         if let Some(id) = hovered_node.filter(|_| hovered_port.is_none() && !app.canvas.over_control) {
             let n = app.project.node(id).unwrap();
             if n.kind.arranges_video() {
@@ -373,6 +379,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
                 app.show_live = true;
             } else {
                 app.canvas.renaming = Some((id, n.name.clone()));
+                app.canvas.rename_started = true;
             }
         }
     }
@@ -382,9 +389,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
         if let Some(n) = app.project.node(id) {
             let r = node_rect(&v, n);
             let edit_rect = Rect::from_min_size(r.min + Vec2::new(42.0, 6.0) * v.zoom, Vec2::new(150.0, 18.0) * v.zoom);
+            let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).font(theme::semibold(12.5 * v.zoom)));
-            resp.request_focus();
-            if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            // The keyboard once, when the renaming begins. Asked for with every frame, the field
+            // never lost it: a click elsewhere did not end the renaming, Escape did nothing, and
+            // no other field could be typed in until Enter.
+            if std::mem::take(&mut app.canvas.rename_started) {
+                resp.request_focus();
+            }
+            if escaped {
+                app.canvas.renaming = None;
+            } else if resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 let name = text.trim().to_string();
                 if !name.is_empty() {
                     app.project.node_mut(id).unwrap().name = name;
@@ -394,11 +409,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
             } else {
                 app.canvas.renaming = Some((id, text));
             }
+        } else {
+            // its node is gone (deleted from its menu meanwhile)
+            app.canvas.renaming = None;
         }
     }
 
     // Entf/Rücktaste löscht die Auswahl
-    if app.canvas.renaming.is_none() && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
+    if app.canvas.renaming.is_none() && !ui.ctx().wants_keyboard_input() && !crate::widgets::modal_is_open(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
         delete_selection(app);
     }
 
@@ -736,7 +754,8 @@ fn footer(app: &App, n: &mc_model::Node) -> String {
         NodeKind::FileRecorder => n.settings.file_recorder.summary(),
         NodeKind::Stream => {
             let s = &n.settings.stream;
-            let has_key = mc_engine::credentials::get(&mc_engine::credentials::stream_key_name(n.id)).is_some_and(|k| !k.is_empty());
+            // (a key entered for another server counts as none: it is not sent to this one)
+            let has_key = mc_engine::stream_sink::key_for(n.id, s).is_usable();
             if !has_key {
                 return format!("{}  {}", ph::KEY, tr("Stream-Schlüssel eingeben …", "Enter a stream key…"));
             }
@@ -787,7 +806,8 @@ fn status_badge(app: &App, painter: &egui::Painter, n: &mc_model::Node, right_ce
         painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
         return;
     }
-    if n.kind == NodeKind::FileRecorder && app.engine.is_recording() && (!app.project.inputs(n.id, Media::Video).is_empty() || !app.project.inputs(n.id, Media::Audio).is_empty()) {
+    // REC only where a file is being written – not on an output whose file could not be started
+    if n.kind == NodeKind::FileRecorder && app.engine.is_writing(n.id) {
         let paused = app.engine.is_paused();
         let text = if paused { "PAUSE" } else { "REC" };
         let galley = painter.layout_no_wrap(text.into(), theme::bold(9.0 * z), Color32::WHITE);
@@ -823,6 +843,7 @@ fn context_menu(app: &mut App, ui: &mut egui::Ui) {
             let Some(n) = app.project.node(id).cloned() else { return };
             if ui.button(tr("Umbenennen", "Rename")).clicked() {
                 app.canvas.renaming = Some((id, n.name.clone()));
+                app.canvas.rename_started = true;
                 ui.close_menu();
             }
             if n.kind.has_power_switch() && ui.button(if n.is_off() { tr("Einschalten", "Turn On") } else { tr("Ausschalten", "Turn Off") }).clicked() {

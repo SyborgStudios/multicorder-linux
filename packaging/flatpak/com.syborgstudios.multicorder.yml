@@ -37,10 +37,10 @@ finish-args:
   - --filesystem=xdg-videos
   # stream keys in the keyring
   - --talk-name=org.freedesktop.secrets
-  # the icon in the panel: the panel is told about it, and the icon answers under a name of its
-  # own (org.kde.StatusNotifierItem-…), which the sandbox has to let it take
+  # the icon in the panel: the panel is told about it. (The icon answers under the program's own
+  # connection, not under a name of its own – see app/src/tray.rs –, so no org.kde name has to
+  # be owned.)
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --own-name=org.kde.*
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin

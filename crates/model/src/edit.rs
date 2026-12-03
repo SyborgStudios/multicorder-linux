@@ -132,6 +132,16 @@ impl MediaItem {
             LANDSCAPE
         }
     }
+    /// The part of a movie or sound file its clips are made of, from … to: where its picture
+    /// runs, cut to its sound if it has both.
+    pub fn material(&self) -> (EditTime, EditTime) {
+        let (mut from, mut to) = if self.has_video() { (self.video_start, self.video_start + self.video_duration) } else { (self.audio_start, self.audio_start + self.audio_duration) };
+        if self.has_video() && self.has_audio() && self.audio_tracks.iter().any(|a| a.is_enabled) {
+            from = from.max(self.audio_start);
+            to = to.min(self.audio_start + self.audio_duration);
+        }
+        (from, to)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -655,6 +665,13 @@ impl EditTimeline {
         (0..list.len()).find(|i| free(*i)).unwrap_or(list.len())
     }
 
+    /// The first video track from `index` on that is shown – or the one after the last, which
+    /// `ensure_track` then makes.
+    fn shown_video_index(&self, index: usize) -> usize {
+        let video: Vec<&EditTrack> = self.tracks.iter().filter(|t| t.kind == TrackKind::Video).collect();
+        (index..video.len()).find(|i| !video[*i].is_off).unwrap_or(video.len().max(index))
+    }
+
     // ---------- Clips platzieren ----------
 
     /// Räumt `[from, to)` auf einer Spur frei (Überschreiben): Clips werden gekürzt, geteilt oder entfernt.
@@ -713,16 +730,8 @@ impl EditTimeline {
                 out.push(EditClip::new(t, ClipContent::Image { media: item.id }, time, TICKS * 5, 0));
             }
             MediaKind::Movie | MediaKind::Audio => {
-                let (mut from, mut to) = if item.has_video() {
-                    (item.video_start, item.video_start + item.video_duration)
-                } else {
-                    (item.audio_start, item.audio_start + item.audio_duration)
-                };
+                let (from, to) = item.material();
                 let tracks: Vec<&AudioTrackInfo> = item.audio_tracks.iter().filter(|a| a.is_enabled).collect();
-                if item.has_video() && item.has_audio() && !tracks.is_empty() {
-                    from = from.max(item.audio_start);
-                    to = to.min(item.audio_start + item.audio_duration);
-                }
                 let duration = self.frame_floor(to - from);
                 if duration <= 0 {
                     return Vec::new();
@@ -794,13 +803,28 @@ impl EditTimeline {
         let earliest = self.clips.iter().filter(|c| moving.contains(&c.id)).map(|c| c.start).min().unwrap_or(0);
         let shift = delta.max(-earliest);
         let originals: Vec<EditClip> = self.clips.iter().filter(|c| moving.contains(&c.id)).cloned().collect();
+        // Which of them change their row (the chosen ones of this kind; clips linked to them stay
+        // on their tracks), and the row each is on
+        let changes_row = |c: &EditClip| ids.contains(&c.id) && c.content.track_kind() == kind;
+        let rows: Vec<Option<usize>> = originals.iter().map(|c| self.track_index(c.track_id)).collect();
+        // One change of rows for all of them: held at the first track clip by clip, two that lay
+        // above each other would end on one track.
+        let lowest = originals.iter().zip(&rows).filter(|(c, _)| changes_row(c)).filter_map(|(_, row)| *row).min();
+        let mut offset = lowest.map_or(0, |lowest| track_offset.max(-(lowest as i64)));
+        // And none of them lands on another one of them (a sound dragged onto the track of the
+        // sound it is linked with – they move together in time): then all keep their rows.
+        let row_after = |i: usize| rows[i].map(|row| (originals[i].content.track_kind(), if changes_row(&originals[i]) { (row as i64 + offset) as usize } else { row }));
+        let collide = (0..originals.len()).any(|a| (a + 1..originals.len()).any(|b| row_after(a).is_some() && row_after(a) == row_after(b) && originals[a].overlaps(originals[b].start, originals[b].end())));
+        if collide {
+            offset = 0;
+        }
         let mut moved = Vec::new();
-        for c in originals {
+        for (c, row) in originals.iter().zip(&rows) {
             let mut u = c.clone();
             u.start += shift;
-            if track_offset != 0 && ids.contains(&c.id) && c.content.track_kind() == kind {
-                if let Some(i) = self.track_index(c.track_id) {
-                    u.track_id = self.ensure_track(kind, (i as i64 + track_offset).max(0) as usize);
+            if offset != 0 && changes_row(c) {
+                if let Some(i) = row {
+                    u.track_id = self.ensure_track(kind, (*i as i64 + offset).max(0) as usize);
                 }
             }
             moved.push(u);
@@ -948,8 +972,19 @@ impl EditTimeline {
             return;
         }
         let tracks: Vec<Uuid> = self.tracks.iter().filter(|t| !t.is_locked).map(|t| t.id).collect();
+        // Clips the range cuts through: what is left of them on the right is a clip of its own
+        // (`clear_range`). The right parts of a picture and its sound still belong together, as
+        // after a split – they get a link of their own.
+        let through: Vec<(Uuid, Uuid, EditTime)> = self.clips.iter().filter(|c| tracks.contains(&c.track_id) && c.start < from && c.end() > to).filter_map(|c| c.link_id.map(|link| (link, c.track_id, c.source_start + (to - c.start)))).collect();
+        let before: HashSet<Uuid> = self.clips.iter().map(|c| c.id).collect();
         for t in tracks {
             self.clear_range(t, from, to, &HashSet::new());
+        }
+        let mut new_links: HashMap<Uuid, Uuid> = HashMap::new();
+        for (link, track, source_start) in through {
+            if let Some(right) = self.clips.iter_mut().find(|c| !before.contains(&c.id) && c.track_id == track && c.start == to && c.source_start == source_start) {
+                right.link_id = Some(*new_links.entry(link).or_insert_with(Uuid::new_v4));
+            }
         }
         // Die Szene, die am Ende des Bereichs gilt, geht am Schnitt weiter.
         if let Some(last) = self.scenes.iter().rposition(|s| s.time >= from && s.time < to) {
@@ -1413,16 +1448,18 @@ impl EditTimeline {
         if self.imported_takes.contains(&take_id) || items.is_empty() {
             return Vec::new();
         }
-        if self.clips.is_empty() {
-            if let Some(first) = items.iter().find(|i| i.has_video()) {
-                self.adopt_format(first);
-            }
-        }
-        let position = self.frame_ceil(self.duration());
         let mut ordered: Vec<&MediaItem> = items.iter().filter(|i| i.has_video()).collect();
         ordered.extend(items.iter().filter(|i| !i.has_video() && i.has_audio()));
         // In the order of the take (stable): an output's later file goes on from the end of its earlier one.
         ordered.sort_by_key(|i| i.take_offset);
+        // The picture the take begins with decides the format – not one that joined later and
+        // only comes first by its name.
+        if self.clips.is_empty() {
+            if let Some(first) = ordered.iter().find(|i| i.has_video()) {
+                self.adopt_format(first);
+            }
+        }
+        let position = self.frame_ceil(self.duration());
         // The take begins with its earliest material; each file keeps its place on the take's
         // clock (one whose output joined later begins further on).
         let first_material = ordered
@@ -1446,8 +1483,10 @@ impl EditTimeline {
             let enabled: Vec<&AudioTrackInfo> = item.audio_tracks.iter().filter(|a| a.is_enabled).collect();
             let own_video_track = item.output_id.and_then(|o| video_track_of_output.get(&o).copied());
             let own_audio_tracks = item.output_id.and_then(|o| audio_tracks_of_output.get(&o).copied()).filter(|(_, count)| *count >= enabled.len()).map(|(index, _)| index);
-            // Datei im anderen Format: eigene, ausgeblendete Spur über dem Rest.
-            let track_index = own_video_track.unwrap_or(if matches { video_index } else { video_index.max(self.track_ids(TrackKind::Video).len()) });
+            // Datei im anderen Format: eigene, ausgeblendete Spur über dem Rest. A file in the
+            // edit's format goes past hidden tracks: there it would not be seen, and it would cut
+            // what lies there.
+            let track_index = own_video_track.unwrap_or(if matches { self.shown_video_index(video_index) } else { video_index.max(self.track_ids(TrackKind::Video).len()) });
             let mut clips = self.make_clips(item, position, track_index, own_audio_tracks.unwrap_or(audio_index));
             let offset = clips.first().map(|c| c.source_start).unwrap_or(0);
             for c in clips.iter_mut() {
@@ -1478,6 +1517,29 @@ impl EditTimeline {
                 }
                 if let (Some(output), None) = (item.output_id, own_video_track) {
                     video_track_of_output.insert(output, track_index);
+                }
+            }
+            // Where this output went on in a new file, its earlier clip was cut back to a whole
+            // frame while this one begins at its exact place: the earlier one runs up to here, as
+            // far as its file goes. (A pause between the files is longer than a frame and stays.)
+            if item.output_id.is_some() {
+                let frame = self.settings.frame_ticks();
+                for c in &clips {
+                    let before = self.clips.iter().filter(|p| p.track_id == c.track_id && p.end() < c.start && c.start - p.end() < frame && created.iter().any(|x| x.id == p.id)).max_by_key(|p| p.end());
+                    let Some(p) = before else { continue };
+                    let Some(file) = p.media_id().and_then(|m| self.media(m)) else { continue };
+                    if file.output_id != item.output_id {
+                        continue;
+                    }
+                    let more = (c.start - p.end()).min(file.material().1 - (p.source_start + p.duration));
+                    if more <= 0 {
+                        continue;
+                    }
+                    // with the clips linked to it, which end at the same place
+                    let (id, link, end) = (p.id, p.link_id, p.end());
+                    for q in self.clips.iter_mut().filter(|q| q.id == id || (link.is_some() && q.link_id == link && q.end() == end)) {
+                        q.duration += more;
+                    }
                 }
             }
             let audio_count = clips.iter().filter(|c| c.content.track_kind() == TrackKind::Audio).count();

@@ -155,7 +155,7 @@ impl Background {
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
         }
-        // Jeder Durchlauf fÃ¼r sich: Uniform-Puffer wird je Durchlauf neu beschrieben
+        // Jeder Durchlauf für sich: Uniform-Puffer wird je Durchlauf neu beschrieben
         gpu.queue.submit([enc.finish()]);
     }
 
@@ -163,7 +163,8 @@ impl Background {
         if !self.pictures.contains_key(id) {
             let bytes: Vec<u8> = match PICTURES.iter().find(|(n, _)| *n == id) {
                 Some((_, b)) => b.to_vec(),
-                None => std::fs::read(crate::overlay_image::logos_folder().parent()?.join("Backgrounds").join(id.trim_start_matches("custom:"))).ok()?,
+                // (a file name in the backgrounds folder – whatever path a project file may put here)
+                None => std::fs::read(crate::overlay_image::logos_folder().parent()?.join("Backgrounds").join(std::path::Path::new(id.trim_start_matches("custom:")).file_name()?)).ok()?,
             };
             let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
             let t = tex(gpu, img.width(), img.height(), FORMAT, "bg-picture", wgpu::TextureUsages::COPY_DST);
@@ -178,7 +179,7 @@ impl Background {
         self.pictures.get(id)
     }
 
-    /// Ein Bild bearbeiten: Ergebnis in `target` (gleiche GrÃ¶ÃŸe wie das Eingangsbild).
+    /// Ein Bild bearbeiten: Ergebnis in `target` (gleiche Größe wie das Eingangsbild).
     pub fn process(&mut self, gpu: &Gpu, frame: &Frame, s: &BackgroundEffectSettings, target: &wgpu::Texture) -> Result<()> {
         let (w, h) = frame.size();
         let src = &frame.texture;
@@ -195,7 +196,7 @@ impl Background {
         let tensor = tract_ndarray::Array4::from_shape_vec((1, 3, MH as usize, MW as usize), input)?;
         let out = self.model.run(tvec!(tensor.into_tensor().into()))?;
         let mask = out[0].to_plain_array_view::<f32>()?;
-        // Maske Ã¼ber die Bilder glÃ¤tten (weniger Flackern)
+        // Maske über die Bilder glätten (weniger Flackern)
         for (v, m) in self.mask_values.iter_mut().zip(mask.iter()) {
             *v = *v * 0.4 + *m * 0.6;
         }
@@ -226,14 +227,14 @@ impl Background {
                 let Some(pic) = self.picture(gpu, &picture_id).cloned() else {
                     return self.process(gpu, frame, &BackgroundEffectSettings { mode: BackgroundMode::Blur, ..s.clone() }, target);
                 };
-                // â€žcoverâ€œ: Bild fÃ¼llt das Format, mittig beschnitten
+                // „cover“: Bild füllt das Format, mittig beschnitten
                 let (pw, ph) = (pic.size().width as f32, pic.size().height as f32);
                 let (fa, pa) = (w as f32 / h as f32, pw / ph);
                 let scale = if pa > fa { [fa / pa, 1.0] } else { [1.0, pa / fa] };
                 self.pass(gpu, "background", target, &pic, &pic, [0.0, 0.0, 0.0, 1.0, scale[0], scale[1], 0.0, 0.0], true);
             }
         }
-        // 3. Person darÃ¼ber
+        // 3. Person darüber
         self.pass(gpu, "final", target, src, &self.mask, [0.0; 8], false);
         Ok(())
     }

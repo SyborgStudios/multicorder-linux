@@ -55,6 +55,8 @@ pub struct App {
     pub project: Project,
     pub dirty: bool,
     save_due: Option<Instant>,
+    /// The working copy could not be written the last time (said once, until it works again)
+    autosave_failed: bool,
     pub selection: Selection,
     pub mode: Mode,
     pub show_library: bool,
@@ -91,6 +93,11 @@ pub struct App {
     timing: Option<(u32, Instant)>,
     /// Offene Rückfrage vor dem Verwerfen eines Takes (true: danach neu aufnehmen)
     discard_question: Option<bool>,
+    /// "Open …" was answered while the open project holds work that is in no project file: the
+    /// file to open, waiting for "Save / Don't Save / Cancel"
+    open_question: Option<PathBuf>,
+    /// … and "Save" was chosen for a project that has no file yet: opened once "Save As" is done
+    pub(crate) open_after_save: Option<PathBuf>,
     /// Der Take, der gerade abgeschlossen wird, ist verworfen (true: danach neu aufnehmen)
     pub(crate) discarding: Option<bool>,
     /// Smart Cut: Aktivität, Protokoll der Takes, Anordnen
@@ -208,6 +215,7 @@ impl App {
             project,
             dirty: true,
             save_due: None,
+            autosave_failed: false,
             selection: Selection::None,
             mode: match launch.mode.as_deref() {
                 Some("edit") => Mode::Edit,
@@ -239,6 +247,8 @@ impl App {
             shown_title: String::new(),
             timing: mc_engine::timing::enabled().then(|| (0, Instant::now())),
             discard_question: None,
+            open_question: None,
+            open_after_save: None,
             discarding: None,
             director: Default::default(),
             program: Default::default(),
@@ -309,7 +319,13 @@ impl App {
         self.canvas = CanvasState::from_project(&self.project);
         self.selection = Selection::None;
         self.live = LiveState::default();
+        self.open_question = None;
         self.editor.reset();
+        // The player stands still on the new edit, whichever mode shows next (only the Edit mode
+        // hands it the edit by itself)
+        if let Some(player) = &self.editor.player {
+            player.set_timeline(&self.project.edit);
+        }
         self.forget_previous_project();
         self.changed();
     }
@@ -324,6 +340,8 @@ impl App {
         self.editor.smart_cut_open = false;
         self.cancel_normalizing();
         self.editor.normalize.open = false;
+        // Captions being made are the last project's speech
+        self.cancel_captions();
         self.snapshots.forget();
     }
 
@@ -340,6 +358,11 @@ impl App {
     /// up in the new project).
     pub(crate) fn take_in_progress(&self) -> bool {
         self.engine.is_recording() || self.finishing.is_some()
+    }
+
+    /// Is "Save / Don't Save / Cancel" open (asked by "Open …")?
+    pub(crate) fn is_asking_about_unsaved_work(&self) -> bool {
+        self.open_question.is_some()
     }
 
     /// Is the question for a new project's name open?
@@ -368,7 +391,8 @@ impl App {
             return;
         }
         let typed = name.trim().to_string();
-        let untitled = mc_model::project::is_untitled(&typed);
+        // A name that leaves no folder name (only dots) counts as none
+        let untitled = mc_model::project::is_untitled(&typed) || mc_model::naming::sanitize(&typed).is_empty();
         let base = mc_engine::locations::default_folder();
         let chosen = if untitled { mc_model::project::untitled_name() } else { mc_model::naming::fresh_name(&typed, base.as_deref()) };
         let mut notice = None;
@@ -420,7 +444,10 @@ impl App {
             self.new_project = None;
         }
         let Some(dialog) = self.new_project.as_mut() else { return };
-        let empty = self.project.nodes.is_empty();
+        // What goes with the open project: its canvas, or – on an empty canvas – an edit of
+        // imported files
+        let only_an_edit = self.project.nodes.is_empty() && !self.project.edit.clips.is_empty();
+        let empty = self.project.nodes.is_empty() && !only_an_edit;
         let mut choice = None;
         let frame = egui::Frame::popup(&ctx.style()).fill(p.window).inner_margin(20.0).corner_radius(12.0);
         let modal = egui::Modal::new(egui::Id::new("new-project")).frame(frame).show(ctx, |ui| {
@@ -429,7 +456,12 @@ impl App {
             ui.label(egui::RichText::new(title).font(theme::semibold(14.0)));
             ui.add_space(6.0);
             if !empty {
-                ui.label(egui::RichText::new(tr("Die aktuelle Arbeitsfläche wird geleert. Nutze vorher „Projekt sichern“, um sie zu behalten.", "The current canvas will be cleared. Use “Save Project” first to keep it.")).font(theme::regular(12.0)).color(p.secondary));
+                let warning = if only_an_edit {
+                    tr("Der aktuelle Schnitt wird geleert. Nutze vorher „Projekt sichern“, um ihn zu behalten.", "The current edit will be cleared. Use “Save Project” first to keep it.")
+                } else {
+                    tr("Die aktuelle Arbeitsfläche wird geleert. Nutze vorher „Projekt sichern“, um sie zu behalten.", "The current canvas will be cleared. Use “Save Project” first to keep it.")
+                };
+                ui.label(egui::RichText::new(warning).font(theme::regular(12.0)).color(p.secondary));
                 ui.add_space(6.0);
             }
             ui.label(egui::RichText::new(tr("Gib ihm einen Namen: Seine Aufnahmen kommen in einen Ordner mit diesem Namen.", "Name it: its recordings go into a folder of this name.")).font(theme::regular(12.0)).color(p.secondary));
@@ -482,9 +514,14 @@ impl App {
             let path = autosave_path();
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let tmp = path.with_extension("tmp");
-            if std::fs::write(&tmp, self.project.to_json()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            let written = std::fs::write(&tmp, self.project.to_json()).and_then(|_| std::fs::rename(&tmp, &path));
+            // Nothing else tells that the work is not being kept (a full disk): say it, once
+            match (&written, self.autosave_failed) {
+                (Err(e), false) => self.toast(format!("{}: {e}", tr("Das Projekt lässt sich gerade nicht sichern", "The project cannot be saved right now"))),
+                (Ok(()), true) => self.toast(tr("Das Projekt wird wieder gesichert.", "The project is being saved again.")),
+                _ => {}
             }
+            self.autosave_failed = written.is_err();
         }
     }
 
@@ -492,6 +529,12 @@ impl App {
 
     pub fn record(&mut self) {
         if self.engine.is_recording() {
+            return;
+        }
+        // The last take's files are still being closed: its results would be lost to the new
+        // take's (and a take being discarded would take the new one's files with it).
+        if self.finishing.is_some() {
+            self.toast(tr("Die letzte Aufnahme wird noch gesichert – einen Moment.", "The last recording is still being saved – one moment."));
             return;
         }
         // Files need a folder the user chose; the first recording asks for it, and starts once
@@ -628,7 +671,26 @@ pub fn move_to_recycle_bin(files: &[PathBuf]) -> bool {
 
 /// Ruhezustand während der Aufnahme sperren (Mac: IOPMAssertion).
 pub fn set_sleep_blocked(on: bool) {
-    crate::desktop::set_sleep_blocked(on);
+    crate::desktop::set_sleep_blocked(crate::desktop::AwakeFor::Take, on);
+}
+
+/// Writes a project file so that a write that fails on the way (a full disk) leaves the file
+/// that was there: into a file next to it first, which then takes its place. A file handed over
+/// by the document portal (Flatpak) is the one file the app may write, so that one is written
+/// directly – as is a file in a folder nothing can be created in.
+fn write_project_file(path: &Path, json: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let name = match path.file_name() {
+        Some(name) if !mc_engine::locations::from_document_portal(path) => name.to_string_lossy().to_string(),
+        _ => return std::fs::write(path, json),
+    };
+    let part = path.with_file_name(format!(".{name}.part"));
+    let Ok(mut file) = std::fs::File::create(&part) else { return std::fs::write(path, json) };
+    let written = file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 fn format_time(t: f64) -> String {
@@ -658,6 +720,7 @@ impl eframe::App for App {
         if self.live_height == 0.0 {
             self.live_height = (ctx.screen_rect().height() * 0.4).clamp(160.0, 330.0);
         }
+        self.engine.check_recording();
         for n in std::mem::take(&mut self.project.notices).into_iter().chain(std::mem::take(&mut self.engine.notices)) {
             if self.script.is_some() {
                 println!("notice: {n}");
@@ -754,6 +817,7 @@ impl eframe::App for App {
         self.new_project_dialog(ctx, &p);
         self.program_viewports(ctx, frame);
         self.discard_dialog(ctx, &p);
+        self.open_question_dialog(ctx, &p);
         self.sync_dialog(ctx, frame, &p);
         self.dialog_waiting(ctx, &p);
         self.toasts_ui(ctx, &p);
@@ -784,6 +848,7 @@ impl eframe::App for App {
         if let Some(rx) = self.finishing.take() {
             let _ = rx.recv();
         }
+        crate::export_view::stop_for_exit(self);
         self.save_due = Some(Instant::now());
         self.autosave();
     }
@@ -834,7 +899,7 @@ impl App {
                         });
                     });
                     ui.separator();
-                    if ui.button(tr("Öffnen …", "Open …")).clicked() {
+                    if ui.add_enabled(idle, egui::Button::new(tr("Öffnen …", "Open …"))).clicked() {
                         ui.close_menu();
                         self.open_dialog();
                     }
@@ -1104,13 +1169,131 @@ impl App {
 
     /// Open a project file (the answer of "Open …").
     pub(crate) fn open_project(&mut self, path: PathBuf) {
+        // A take belongs to the open project (`take_in_progress`), and the dialog may be answered
+        // after one began: its files would end here and its "Cut Now" turn up in the other project.
+        if self.take_in_progress() {
+            if self.script.is_some() {
+                println!("opened: NOT, a take is in progress");
+            }
+            self.toast(tr("Während einer Aufnahme lässt sich kein anderes Projekt öffnen.", "Another project cannot be opened during a recording."));
+            return;
+        }
+        // The open project is replaced, and with it the working copy – the only place work is
+        // kept that no project file has. So that is asked about first.
+        if self.has_unsaved_work() {
+            if self.script.is_some() {
+                println!("open: asking what to do with the open project's unsaved work");
+            }
+            self.open_question = Some(path);
+            return;
+        }
+        self.open_project_now(path);
+    }
+
+    /// Replaces the open project by the one in this file, without asking.
+    fn open_project_now(&mut self, path: PathBuf) {
         match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s).map_err(|e| e.to_string())) {
             Ok(mut p) => {
                 p.name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 self.replace_project(p);
+                if self.script.is_some() {
+                    println!("opened: {}", path.display());
+                }
                 self.set_file_path(Some(path));
             }
-            Err(e) => self.toast(format!("{}: {e}", tr("Öffnen fehlgeschlagen", "Could not open"))),
+            Err(e) => {
+                if self.script.is_some() {
+                    println!("opened: NOT, {e}");
+                }
+                self.toast(format!("{}: {e}", tr("Öffnen fehlgeschlagen", "Could not open")))
+            }
+        }
+    }
+
+    /// Does the open project hold work that no project file has? A project that was never saved:
+    /// anything on its canvas or in its edit. One with a file: any difference to what the file
+    /// holds (where the canvas is scrolled to and the project's name aside).
+    fn has_unsaved_work(&self) -> bool {
+        // Both through the same reading and writing, so that only content can differ
+        let content = |json: &str| {
+            Project::from_json(json).ok().map(|mut project| {
+                project.name.clear();
+                project.canvas_offset = [0.0, 0.0];
+                project.canvas_zoom = 1.0;
+                project.to_json()
+            })
+        };
+        match &self.file_path {
+            None => !self.project.nodes.is_empty() || !self.project.edit.clips.is_empty() || !self.project.edit.media.is_empty(),
+            Some(path) => {
+                let saved = std::fs::read_to_string(path).ok().and_then(|json| content(&json));
+                saved.is_none() || saved != content(&self.project.to_json())
+            }
+        }
+    }
+
+    /// "Open …" with unsaved work in the open project: save it first, let it go, or stay.
+    fn open_question_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        // (a take begun meanwhile by a global shortcut belongs to the open project)
+        if self.take_in_progress() {
+            self.open_question = None;
+        }
+        let Some(path) = self.open_question.clone() else { return };
+        let other = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let name = if self.project.name.trim().is_empty() { mc_model::project::untitled_name() } else { self.project.name.clone() };
+        let has_file = self.file_path.is_some();
+        let de = mc_model::i18n::lang() == mc_model::i18n::Lang::De;
+        let mut choice: Option<u8> = None;
+        let frame = egui::Frame::popup(&ctx.style()).fill(p.window).inner_margin(20.0).corner_radius(12.0);
+        let modal = egui::Modal::new(egui::Id::new("unsaved-project")).frame(frame).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.label(egui::RichText::new(if de { format!("Änderungen an „{name}“ sichern?") } else { format!("Save the changes to “{name}”?") }).font(theme::semibold(14.0)));
+            ui.add_space(6.0);
+            let text = if de {
+                format!("„{other}“ ersetzt das offene Projekt. Was in keiner Projektdatei gesichert ist, geht dabei verloren – die Aufnahmen selbst bleiben, wo sie sind.")
+            } else {
+                format!("Opening “{other}” replaces the open project. What is not saved in a project file is lost with it – the recordings themselves stay where they are.")
+            };
+            ui.label(egui::RichText::new(text).font(theme::regular(12.0)).color(p.secondary));
+            ui.add_space(12.0);
+            ui.vertical_centered_justified(|ui| {
+                let save = if has_file { tr("Sichern", "Save") } else { tr("Sichern unter …", "Save As …") };
+                if ui.add(egui::Button::new(egui::RichText::new(save).color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    choice = Some(1);
+                }
+                if ui.button(tr("Nicht sichern", "Don't Save")).clicked() {
+                    choice = Some(2);
+                }
+                if ui.button(tr("Abbrechen", "Cancel")).clicked() {
+                    choice = Some(0);
+                }
+            });
+        });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(0);
+        }
+        let Some(choice) = choice else { return };
+        self.open_question = None;
+        match choice {
+            1 if has_file => {
+                // (a project that could not be saved stays open: the toast says why)
+                if self.save_project() {
+                    self.open_project_now(path);
+                } else if self.script.is_some() {
+                    println!("open: NOT, the open project could not be saved");
+                }
+            }
+            1 => {
+                // No file yet: "Save As …" asks for one; the other project opens when that is done
+                self.open_after_save = Some(path);
+                self.save_dialog();
+            }
+            2 => self.open_project_now(path),
+            _ => {
+                if self.script.is_some() {
+                    println!("open: cancelled, the open project stays");
+                }
+            }
         }
     }
 
@@ -1132,7 +1315,10 @@ impl App {
         // next to it, with the ending added, cannot be kept: the portal takes it for a temporary
         // file, and it is gone with the portal – or cannot be written at all. So the dialog
         // comes once more, this time suggesting the name with its ending.
-        if path != chosen && mc_engine::locations::from_document_portal(&chosen) {
+        // Outside the sandbox the ending could simply be added – unless a project of that name
+        // is there already: the dialog only asked about the name as typed, so it comes once more
+        // there too, and asks about the file it would replace.
+        if path != chosen && (mc_engine::locations::from_document_portal(&chosen) || path.exists()) {
             let typed = chosen.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             if self.script.is_some() {
                 println!("saved: NOT yet, asking again for “{typed}.multicorder”");
@@ -1146,7 +1332,7 @@ impl App {
         let before = std::mem::replace(&mut self.project.name, name);
         self.project.canvas_offset = [self.canvas.offset.x as f64, self.canvas.offset.y as f64];
         self.project.canvas_zoom = self.canvas.zoom as f64;
-        match std::fs::write(&path, self.project.to_json()) {
+        match write_project_file(&path, &self.project.to_json()) {
             Ok(()) => {
                 if self.script.is_some() {
                     println!("saved: {}", path.display());
@@ -1160,20 +1346,42 @@ impl App {
                 }
                 self.project.name = before;
                 self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save")));
+                // (not saved: the project that was to be opened afterwards is not opened)
+                self.open_after_save = None;
             }
         }
         self.changed();
+        // "Open …" had asked to save this project first: now the other one is opened
+        if let Some(next) = self.open_after_save.take() {
+            self.open_project_now(next);
+        }
     }
 
     /// Strg+S: in die Projektdatei, aus der das Projekt kam (oder zuletzt gesichert wurde); ein nie
     /// gesichertes fragt wie „Sichern unter …“.
-    pub fn save_project(&mut self) {
-        let Some(path) = self.file_path.clone() else { return self.save_dialog() };
+    /// (True: written into its file. False: it could not be, or a file is being asked for first.)
+    pub fn save_project(&mut self) -> bool {
+        let Some(path) = self.file_path.clone() else {
+            self.save_dialog();
+            return false;
+        };
         self.project.canvas_offset = [self.canvas.offset.x as f64, self.canvas.offset.y as f64];
         self.project.canvas_zoom = self.canvas.zoom as f64;
-        match std::fs::write(&path, self.project.to_json()) {
-            Ok(()) => self.toast(format!("{} „{}“", tr("Gesichert:", "Saved:"), path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())),
-            Err(e) => self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save"))),
+        match write_project_file(&path, &self.project.to_json()) {
+            Ok(()) => {
+                if self.script.is_some() {
+                    println!("saved: {}", path.display());
+                }
+                self.toast(format!("{} „{}“", tr("Gesichert:", "Saved:"), path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+                true
+            }
+            Err(e) => {
+                if self.script.is_some() {
+                    println!("saved: NOT, {e}");
+                }
+                self.toast(format!("{}: {e}", tr("Sichern fehlgeschlagen", "Could not save")));
+                false
+            }
         }
     }
 

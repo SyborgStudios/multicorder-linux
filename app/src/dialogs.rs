@@ -335,6 +335,10 @@ impl App {
                     }
                     // the list of the project's files is somewhere else now
                     self.editor.export.rescan();
+                    // An output that joined the running take and waited for a folder has one now
+                    if self.engine.is_recording() {
+                        self.changed();
+                    }
                     match then {
                         Then::Nothing => {}
                         Then::Record => self.record(),
@@ -366,11 +370,11 @@ impl App {
                     self.open_project(path);
                 }
             }
-            Purpose::SaveProject => {
-                if let Some(path) = first {
-                    self.save_project_as(path);
-                }
-            }
+            Purpose::SaveProject => match first {
+                Some(path) => self.save_project_as(path),
+                // (no file chosen: a project that waited to be opened after this save stays closed)
+                None => self.open_after_save = None,
+            },
             Purpose::NodeLogo(id) => {
                 if let Some(name) = first.and_then(|path| self.take_logo(&path)) {
                     if let Some(node) = self.project.node_mut(id) {
@@ -404,7 +408,13 @@ impl App {
         let folder = mc_engine::overlay_image::logos_folder();
         let _ = std::fs::create_dir_all(&folder);
         let name = path.file_name()?;
-        match std::fs::copy(path, folder.join(name)) {
+        let target = folder.join(name);
+        // Chosen from the logos folder itself: it is there already (copied onto itself, the file
+        // would be emptied)
+        if matches!((std::fs::canonicalize(path), std::fs::canonicalize(&target)), (Ok(from), Ok(to)) if from == to) {
+            return Some(name.to_string_lossy().to_string());
+        }
+        match std::fs::copy(path, target) {
             Ok(_) => Some(name.to_string_lossy().to_string()),
             Err(e) => {
                 self.toast(format!("{}: {e}", tr("Das Bild lässt sich nicht übernehmen", "The picture can't be taken over")));

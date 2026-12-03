@@ -115,8 +115,13 @@ impl Tray {
         let slot = handle.clone();
         mc_engine::platform::runtime().spawn(async move {
             let item = Item { recording: false, paused: false, time: String::new(), actions: tx, ctx };
+            // In a sandbox (Flatpak) the symbol takes no bus name of its own
+            // ("org.kde.StatusNotifierItem-…"): the sandbox would have to let the program own every
+            // org.kde name for that, and with them talk to every service of a KDE session. The
+            // panel is told the connection's own name instead, which needs no leave at all.
+            let sandboxed = std::path::Path::new("/.flatpak-info").exists();
             // Without a tray on this desktop the symbol waits for one to appear.
-            match item.assume_sni_available(true).spawn().await {
+            match item.assume_sni_available(true).disable_dbus_name(sandboxed).spawn().await {
                 Ok(h) => *slot.lock() = Some(h),
                 Err(e) => eprintln!("Tray: {e}"),
             }

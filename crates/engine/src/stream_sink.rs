@@ -41,12 +41,23 @@ pub struct StreamSink {
     stop: Arc<AtomicBool>,
 }
 
-/// Ziel-URL aus Dienst, Server und Schlüssel.
-pub fn location(s: &StreamSettings, key: &str) -> Result<String> {
-    let server = match s.service.server() {
+/// The server a stream with these settings sends to: its service's own, or the one typed in.
+pub fn destination(s: &StreamSettings) -> String {
+    match s.service.server() {
         Some(u) => u.to_string(),
         None => s.custom_server.trim().trim_end_matches('/').to_string(),
-    };
+    }
+}
+
+/// The key of a stream node, as far as it may be sent to where its settings point now
+/// (`credentials::stream_key`).
+pub fn key_for(node: uuid::Uuid, s: &StreamSettings) -> crate::credentials::StreamKey {
+    crate::credentials::stream_key(node, &destination(s), s.service.server().is_none())
+}
+
+/// Ziel-URL aus Dienst, Server und Schlüssel.
+pub fn location(s: &StreamSettings, key: &str) -> Result<String> {
+    let server = destination(s);
     if server.is_empty() {
         return Err(anyhow!(mc_model::i18n::tr("Gib einen Server an.", "Enter a server.")));
     }

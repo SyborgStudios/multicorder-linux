@@ -21,7 +21,9 @@
 # Needs: flatpak, ffprobe, pw-cli, pactl, and the trial programs built (for the project it
 # starts on).
 set -u
-[ -n "${SANDBOX:-}" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
+# (inside the sandbox for real: with only SANDBOX set – left over from looking into a kept one –
+# the app would run on the real desktop, with the real project)
+[ -n "${SANDBOX:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "$SANDBOX/rt" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 ID=com.syborgstudios.multicorder
 for tool in flatpak ffprobe pw-cli pactl; do
@@ -100,6 +102,8 @@ seconds() { ffprobe -v error -show_entries format=duration -of csv=p=0 "$1" 2> /
 # Where the buttons are in the sandbox's window (1058 × 692 points)
 record="click 453 49"; stop="click 529 49"
 menu_file="click 18 13"; menu_open="click 33 112"; menu_save_as="click 42 168"
+# "Save the changes?" before another project is opened: Save 529 362, Don't Save 529 390, Cancel 529 418
+dont_save="click 529 390"
 
 echo "== The bundle"
 out=$(app --version)
@@ -195,8 +199,9 @@ check "saved under it, the project is on the disk outside – and nothing else i
 check "… and the app carries on under that name" "$out" "status: project “No Ending” in Some"
 seeded 1
 answer "$home/projects/My Show.multicorder"
-out=$(app --script "dialogs on; wait 3; status; $menu_file; $menu_open; idle; wait 1; status; quit")
+out=$(app --script "dialogs on; wait 3; status; $menu_file; $menu_open; idle; wait 1; $dont_save; wait 1; status; quit")
 check "Open asks for a project file" "$(last_asked)" "open \| Open a Project.*filters Multicorder"
+check "… and what to do with the open project's work, which is in no file" "$out" "^open: asking what to do with the open project's unsaved work"
 check "the project is the one opened" "$(echo "$out" | grep 'status: project' | tail -1)" "status: project “My Show”"
 check "… with both its files" "$(echo "$out" | grep -c 'status: node “File 2” (FileRecorder)')" "^1\$"
 answer cancel
@@ -258,6 +263,30 @@ check "… to −16 LUFS from about −25" "$out" "^status: edit track [0-9]+ Au
 check "a new project under a name that has recordings gets a number, and a folder through the portal" "$out" "^newproject: “Measuring 2”, 0 node\(s\), recordings into Some\(\"$XDG_RUNTIME_DIR/doc/[^/]+/Shows and Takes/Measuring 2\"\)"
 same "its first take is in that folder, outside the sandbox" "$(find "$chosen/Measuring 2" -name '*.mp4' 2> /dev/null | wc -l)" "1"
 no_crash "joining, normalizing, a new project"
+
+echo "== The icon in the panel"
+# The sandbox lets the app talk to the panel's watcher and nothing more of org.kde: the icon has
+# to answer under the app's own connection, not under a name it would need leave to own. A
+# stand-in for the panel (tools/tray-watcher.py) notes who registers and asks the icon for its id.
+: > "$SANDBOX/tray.log"
+python3 "$root/tools/tray-watcher.py" > "$SANDBOX/tray-watcher.log" 2>&1 &
+watcher=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^watching$' "$SANDBOX/tray.log" && break; sleep 0.3; done
+if grep -q '^watching$' "$SANDBOX/tray.log"; then
+    seeded 1
+    out=$(app --script "wait 5; quit")
+    check "the app ran to its end" "$out" "ended with 0"
+    tray=$(grep '^registered ' "$SANDBOX/tray.log" | head -1)
+    check "the icon is announced to the panel" "$tray" "^registered "
+    check "… under the app's own connection, with no name of its own" "$tray" "^registered (:[0-9.]+|/[A-Za-z/]+) by :[0-9.]+ "
+    check "… and answers the panel that asks for it" "$tray" " – id [A-Za-z0-9._-]+\$"
+    same "the bundle may own no name on the session bus" "$(flatpak info --user --show-permissions "$ID" 2> /dev/null | grep -c '=own')" "0"
+    echo "          ${tray:-nothing was registered}"
+else
+    echo "skipped: the stand-in panel did not start (python-dbus and PyGObject are needed)"
+    sed 's/^/          /' "$SANDBOX/tray-watcher.log" | tail -3
+fi
+kill $watcher 2> /dev/null
 
 [ -n "${FLATPAK_TEST_KEEP:-}" ] || rm -rf "$work"
 echo

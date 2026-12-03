@@ -141,7 +141,11 @@ pub struct Outcome {
     pub gains: HashMap<Uuid, f64>,
     /// Silent clips (or, by loudness, clips shorter than 400 ms) that stayed as they were
     pub skipped: usize,
-    /// Clips that would have needed more than the volume goes
+    /// Clips whose volume is pulled all the way down: silent on purpose, they stay so
+    pub silenced: usize,
+    /// Measured clips that have the volume they need already
+    pub at_target: usize,
+    /// Clips that would have needed more than the highest volume
     pub limited: usize,
     /// Clips whose peaks now go over full scale (without a limiter they would distort)
     pub over_full_scale: usize,
@@ -173,8 +177,12 @@ impl AudioNormalization {
     /// The clip volumes that bring `pieces` to the target.
     pub fn outcome(&self, pieces: &[Piece]) -> Outcome {
         let mut outcome = Outcome::default();
-        let measurable: Vec<&Piece> = pieces.iter().filter(|p| self.level(&p.level, 0.0).is_finite()).collect();
-        outcome.skipped = pieces.len() - measurable.len();
+        // A clip at the lowest volume plays nothing (the mixer's "−∞ dB"): whoever pulled it down
+        // there wants it silent, and a level for the others must not bring it back.
+        let sounding: Vec<&Piece> = pieces.iter().filter(|p| p.gain_db > MIN_GAIN_DB).collect();
+        outcome.silenced = pieces.len() - sounding.len();
+        let measurable: Vec<&Piece> = sounding.iter().copied().filter(|p| self.level(&p.level, 0.0).is_finite()).collect();
+        outcome.skipped = sounding.len() - measurable.len();
         if measurable.is_empty() {
             return outcome;
         }
@@ -191,6 +199,8 @@ impl AudioNormalization {
                     Measure::Peak => measurable.iter().map(|p| p.level.peak_decibels(p.gain_db)).fold(f64::NEG_INFINITY, f64::max),
                 };
                 if !current.is_finite() {
+                    // Nothing of them is loud enough to be measured at the volumes they have
+                    outcome.skipped += measurable.len();
                     return outcome;
                 }
                 for p in &measurable {
@@ -201,7 +211,9 @@ impl AudioNormalization {
         for p in &measurable {
             let Some(gain) = wanted.get(&p.clip_id).copied() else { continue };
             let clamped = gain.clamp(MIN_GAIN_DB, MAX_CLIP_GAIN_DB);
-            if (clamped - gain).abs() > 0.05 {
+            // Only at the upper end: a clip that would go below the lowest volume is as good as
+            // silent there.
+            if gain - clamped > 0.05 {
                 outcome.limited += 1;
             }
             if p.level.peak_decibels(clamped) > 0.05 {
@@ -209,6 +221,8 @@ impl AudioNormalization {
             }
             if (clamped - p.gain_db).abs() >= 0.05 {
                 outcome.gains.insert(p.clip_id, (clamped * 10.0).round() / 10.0);
+            } else if (clamped - gain).abs() <= 0.05 {
+                outcome.at_target += 1;
             }
         }
         outcome

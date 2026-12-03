@@ -79,9 +79,10 @@ OpenH264 is good enough for recording; it is slower and less efficient than x264
 add a third-party repository for x264 is the user's decision.
 
 **A freshly installed Arch** (and Omarchy, which installs offline) has no package lists:
-`pacman -S` answers `target not found` for everything. `pacman -Sy …` fetches them first - the
-script does that. If updates are pending, `pacman -Syu` (a full update) is the cleaner way;
-mention it, because it may include a new kernel.
+`pacman -S` answers `target not found` for everything. `pacman -Syu --needed …` fetches them
+first, together with the updates that are pending - the script prints that line. Never `-Sy`
+alone: packages from new lists on a system that is not updated is a partial upgrade, which Arch
+does not support. Say that it is a full update, because it may include a new kernel.
 
 ## Any other distribution
 

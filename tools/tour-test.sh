@@ -10,7 +10,9 @@
 # Left out on purpose: monitoring on headphones and the start of "Check Sync" (both would be
 # heard and seen in the room), and inviting a guest (it calls the meeting point on the network).
 set -u
-[ -n "${SANDBOX:-}" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
+# (inside the sandbox for real: with only SANDBOX set – left over from looking into a kept one –
+# the app would run on the real desktop, with the real project)
+[ -n "${SANDBOX:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "$SANDBOX/rt" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 app=${MULTICORDER:-$root/target/release/multicorder}
 [ -x "$app" ] || { echo "no app at $app (cargo build --release, or set MULTICORDER)" >&2; exit 2; }

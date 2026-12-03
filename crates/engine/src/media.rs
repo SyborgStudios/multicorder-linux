@@ -14,7 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "bmp", "gif"];
+/// (what the `image` crate is built to read here: PNG and JPEG)
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
 
 /// A path as it has to stand inside a quoted value of a pipeline description.
 fn location(path: &Path) -> String {
@@ -380,9 +381,12 @@ impl AudioReader {
             }
             // Speicher klein halten: alles vor `start` weg (etwas Rest für kleine Rücksprünge)
             if let Some(s0) = self.buf_start {
-                let drop = (start - 4800 - s0).max(0) as usize;
+                // (no more than is there: moved further than that, the start would name a place
+                // ahead of what is decoded next, and the reader would hand out earlier sound for
+                // every later place until its next seek)
+                let drop = ((start - 4800 - s0).max(0) as usize).min(self.buf.len() / 2);
                 if drop > 48_000 {
-                    self.buf.drain(..2 * drop.min(self.buf.len() / 2));
+                    self.buf.drain(..2 * drop);
                     self.buf_start = Some(s0 + drop as i64);
                 }
             }
@@ -403,7 +407,16 @@ impl AudioReader {
 
 /// Standbild als Textur.
 pub fn load_image(gpu: &Gpu, path: &Path) -> Result<Arc<wgpu::Texture>> {
-    let img = image::open(path)?.to_rgba8();
+    let mut img = image::open(path)?.to_rgba8();
+    // No texture is larger than the graphics card allows. Asked for one (a very long screenshot),
+    // wgpu ends the thread that asked – the one that draws the edit.
+    let limit = gpu.device.limits().max_texture_dimension_2d.max(1);
+    if img.width() > limit || img.height() > limit {
+        let scale = limit as f64 / img.width().max(img.height()) as f64;
+        let fit = |side: u32| ((side as f64 * scale) as u32).clamp(1, limit);
+        img = image::imageops::resize(&img, fit(img.width()), fit(img.height()), image::imageops::FilterType::Triangle);
+    }
+    anyhow::ensure!(img.width() > 0 && img.height() > 0, "the picture is empty");
     Ok(Arc::new(upload_rgba(gpu, img.width(), img.height(), img.as_raw())))
 }
 
@@ -571,7 +584,8 @@ pub fn fragment_ends(path: &Path) -> Option<Vec<(bool, f64)>> {
             } else if size == 0 {
                 size = b.len() - o;
             }
-            if size < head || o + size > b.len() {
+            // (`size` is whatever the file says, up to 2^64: compared without adding to it)
+            if size < head || size > b.len() - o {
                 break;
             }
             out.push((kind, &b[o + head..o + size]));
@@ -599,10 +613,16 @@ pub fn fragment_ends(path: &Path) -> Option<Vec<(bool, f64)>> {
         } else if size == 0 {
             size = len - pos;
         }
-        if size < head {
+        // A box is no larger than what is left of the file (a file being cut off ends here; a
+        // made-up size would otherwise wrap `pos` around, or ask for all the memory there is)
+        if size < head || size > len - pos {
             break;
         }
         if &kind == b"moov" || &kind == b"moof" {
+            // (the tables of a real film stay far below this)
+            if size - head > 512 * 1024 * 1024 {
+                break;
+            }
             let mut body = vec![0u8; (size - head) as usize];
             f.read_exact(&mut body).ok()?;
             if &kind == b"moov" {
@@ -679,20 +699,21 @@ pub fn fragment_ends(path: &Path) -> Option<Vec<(bool, f64)>> {
                             o += 4;
                         }
                         let per = [0x100u64, 0x200, 0x400, 0x800].iter().filter(|b| flags & **b != 0).count() * 4;
+                        if flags & 0x100 == 0 {
+                            // every sample as long as the default: no need to walk a count the file made up
+                            total = total.saturating_add(fallback.saturating_mul(count as u64));
+                            continue;
+                        }
                         for _ in 0..count {
-                            if flags & 0x100 != 0 {
-                                if b2.len() < o + 4 {
-                                    break;
-                                }
-                                total += be32(b2, o);
-                            } else {
-                                total += fallback;
+                            if b2.len() < o + 4 {
+                                break;
                             }
+                            total = total.saturating_add(be32(b2, o));
                             o += per;
                         }
                     }
                     let e = tracks.entry(id).or_insert((false, 0, 0, 0));
-                    e.3 = e.3.max(base + total);
+                    e.3 = e.3.max(base.saturating_add(total));
                 }
             }
         }

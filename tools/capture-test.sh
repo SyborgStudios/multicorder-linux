@@ -6,7 +6,9 @@
 #
 #   cargo build --release && tools/capture-sandbox.sh tools/capture-test.sh
 set -u
-[ -n "${SANDBOX:-}" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
+# (inside the sandbox for real: with only SANDBOX set – left over from looking into a kept one –
+# the app would run on the real desktop, with the real project)
+[ -n "${SANDBOX:-}" ] && [ "${XDG_RUNTIME_DIR:-}" = "$SANDBOX/rt" ] || { echo "run me through tools/capture-sandbox.sh" >&2; exit 2; }
 app=${MULTICORDER:-$(cd "$(dirname "$0")/.." && pwd)/target/release/multicorder}
 [ -x "$app" ] || { echo "no app at $app (cargo build --release, or set MULTICORDER)" >&2; exit 2; }
 export MULTICORDER_LANG=en

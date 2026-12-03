@@ -53,7 +53,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame
     let out = app.live.output.unwrap();
 
     // Tastenkürzel: Strg+1–5 Anordnung, Strg+Alt+1–9 Szene
-    if !ui.ctx().wants_keyboard_input() {
+    if !ui.ctx().wants_keyboard_input() && !crate::widgets::modal_is_open(ui.ctx()) {
         let keys = [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4, egui::Key::Num5, egui::Key::Num6, egui::Key::Num7, egui::Key::Num8, egui::Key::Num9];
         let (ctrl, alt) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.alt));
         for (i, k) in keys.iter().enumerate() {

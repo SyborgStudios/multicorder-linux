@@ -225,6 +225,9 @@ struct Connection {
     control: Mutex<Option<gst_webrtc::WebRTCDataChannel>>,
     state: Arc<Mutex<ConnState>>,
     stop: Arc<AtomicBool>,
+    /// The connection is being ended (it still runs for a moment, to deliver its last message):
+    /// what arrives over it from now on is no longer shown or heard
+    retired: Arc<AtomicBool>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -307,9 +310,11 @@ impl Connection {
             });
         }
         // Ankommende Bilder und Töne
+        let retired = Arc::new(AtomicBool::new(false));
         {
             let weak = pipeline.downgrade();
             let sinks = sinks.clone();
+            let retired_for_pads = retired.clone();
             webrtc.connect_pad_added(move |_, pad| {
                 if pad.direction() != gst::PadDirection::Src {
                     return;
@@ -317,14 +322,15 @@ impl Connection {
                 let Some(pipeline) = weak.upgrade() else { return };
                 let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
                 let media = caps.structure(0).and_then(|s| s.get::<String>("media").ok()).unwrap_or_default();
+                let encoding = caps.structure(0).and_then(|s| s.get::<String>("encoding-name").ok()).unwrap_or_default();
                 debug(&format!("Eingang {:?}", pad.current_caps()));
                 let mline = pad.property::<Option<gst_webrtc::WebRTCRTPTransceiver>>("transceiver").map(|t| t.property::<u32>("mlineindex")).unwrap_or(0);
-                if let Err(e) = attach_incoming(&pipeline, pad, &media, mline, &sinks) {
+                if let Err(e) = attach_incoming(&pipeline, pad, &media, &encoding, mline, &sinks, &retired_for_pads) {
                     eprintln!("Gast: Eingang {media}: {e:#}");
                 }
             });
         }
-        let conn = Arc::new(Connection { pipeline, webrtc, vsrc, asrc, streams: (audio_ssrc, video_ssrc), control: Mutex::new(None), state, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) });
+        let conn = Arc::new(Connection { pipeline, webrtc, vsrc, asrc, streams: (audio_ssrc, video_ssrc), control: Mutex::new(None), state, stop: Arc::new(AtomicBool::new(false)), retired, threads: Mutex::new(Vec::new()) });
         conn.pipeline.set_state(gst::State::Playing)?;
         // Datenkanal „control“: Nachrichten der Gastseite (Bildschirm teilen)
         let channel: Option<gst_webrtc::WebRTCDataChannel> = conn.webrtc.emit_by_name("create-data-channel", &[&"control", &None::<gst::Structure>]);
@@ -476,19 +482,33 @@ impl Connection {
 }
 
 /// Ankommendes RTP dekodieren: Bild → Video-Hub (Kamera bzw. Bildschirm), Ton → Zeitleiste.
-fn attach_incoming(pipeline: &gst::Pipeline, pad: &gst::Pad, media: &str, mline: u32, sinks: &Sinks) -> Result<()> {
-    let tail = if media == "video" {
-        "queue name=in ! decodebin ! videoconvert n-threads=2 ! video/x-raw,format=RGBA ! appsink name=sink sync=false max-buffers=1 drop=true async=false"
-    } else {
-        "queue name=in ! decodebin ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved ! appsink name=sink sync=false max-buffers=50 async=false"
+/// Only what the invitation offers is decoded: VP8 and Opus, by their own decoders, pictures up
+/// to 4096 points a side. What kind of data it is says the guest's answer – left to find a decoder
+/// by itself (`decodebin`), the pipeline would take whatever an answer names, raw pictures of any
+/// size included, and every decoder installed would be within reach of whoever has the link.
+fn attach_incoming(pipeline: &gst::Pipeline, pad: &gst::Pad, media: &str, encoding: &str, mline: u32, sinks: &Sinks, retired: &Arc<AtomicBool>) -> Result<()> {
+    let tail = match (media, encoding.to_ascii_uppercase().as_str()) {
+        ("video", "VP8") => {
+            "queue name=in ! rtpvp8depay ! vp8dec ! videoconvert n-threads=2 ! video/x-raw,format=RGBA,width=[1,4096],height=[1,4096] ! appsink name=sink sync=false max-buffers=1 drop=true async=false"
+        }
+        ("audio", "OPUS") => {
+            "queue name=in ! rtpopusdepay ! opusdec ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved ! appsink name=sink sync=false max-buffers=50 async=false"
+        }
+        // Anything else is taken off the connection and dropped
+        _ => {
+            eprintln!("Gast: {media} “{encoding}” was not offered and is not decoded");
+            "queue name=in ! fakesink name=sink sync=false async=false"
+        }
     };
     let bin = gst::parse::bin_from_description(tail, false)?;
     let first = bin.by_name("in").unwrap();
     bin.add_pad(&gst::GhostPad::with_target(&first.static_pad("sink").unwrap())?)?;
-    let sink = bin.by_name("sink").unwrap().downcast::<gst_app::AppSink>().unwrap();
+    let sink = bin.by_name("sink").unwrap().downcast::<gst_app::AppSink>().ok();
     pipeline.add(&bin)?;
     bin.sync_state_with_parent()?;
     pad.link(&bin.static_pad("sink").unwrap())?;
+    let Some(sink) = sink else { return Ok(()) };
+    let retired = retired.clone();
     let weak = pipeline.downgrade();
     if media == "video" {
         // m-Zeile 1: Kamera des Gastes; 2: sein geteilter Bildschirm
@@ -499,6 +519,9 @@ fn attach_incoming(pipeline: &gst::Pipeline, pad: &gst::Pad, media: &str, mline:
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |a| {
                     let sample = a.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    if retired.load(Ordering::SeqCst) {
+                        return Ok(gst::FlowSuccess::Ok);
+                    }
                     let Some(buffer) = sample.buffer() else { return Ok(gst::FlowSuccess::Ok) };
                     let now = clock::now();
                     let time = match (weak.upgrade(), buffer.pts()) {
@@ -529,6 +552,9 @@ fn attach_incoming(pipeline: &gst::Pipeline, pad: &gst::Pad, media: &str, mline:
                         (Some(p), Some(pts)) => clock::buffer_time(&p, pts).unwrap_or(now),
                         _ => now,
                     };
+                    if retired.load(Ordering::SeqCst) {
+                        return Ok(gst::FlowSuccess::Ok);
+                    }
                     let Ok(map) = buffer.map_readable() else { return Ok(gst::FlowSuccess::Ok) };
                     let data: &[f32] = unsafe { std::slice::from_raw_parts(map.as_ptr() as *const f32, map.len() / 4) };
                     timeline.write(data, clock::sample_index(time));
@@ -629,6 +655,9 @@ fn serve(id: Uuid, ctx: GuestContext, sinks: Sinks, rx: Receiver<Cmd>, phase: Ar
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let set = |p: GuestPhase| *phase.lock() = p;
     let retire = |c: Arc<Connection>, msg: Option<serde_json::Value>| {
+        // (before the pictures are cleared: a picture still on its way would stay in the hub –
+        // the guest's last picture, standing in every output for good)
+        c.retired.store(true, Ordering::SeqCst);
         if let Some(m) = msg {
             c.send_message(m);
         }

@@ -386,7 +386,12 @@ impl EditorState {
         self.out_point = None;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
+        // Files still being read for the last project's edit do not come into this one
+        self.importing.clear();
+        self.preview = None;
         if let Some(p) = &self.player {
+            // (a seek alone would go on playing, from the start)
+            p.pause();
             p.seek(0);
         }
     }
@@ -869,7 +874,7 @@ impl App {
     pub fn choose_files_to_import(&mut self) {
         let request = crate::dialogs::Request::files()
             .title(tr("Videos, Töne oder Bilder für den Schnitt wählen", "Choose videos, sounds or pictures for the edit"))
-            .filter(tr("Medien", "Media"), &["mp4", "mov", "m4v", "mkv", "webm", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg", "png", "jpg", "jpeg", "bmp", "gif"]);
+            .filter(tr("Medien", "Media"), &["mp4", "mov", "m4v", "mkv", "webm", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg", "png", "jpg", "jpeg"]);
         self.ask(crate::dialogs::Purpose::ImportMedia, request);
     }
 

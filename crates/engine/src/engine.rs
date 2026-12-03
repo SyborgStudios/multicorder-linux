@@ -53,6 +53,11 @@ struct Recording {
     folder_name: String,
     /// Outputs whose file could not be started in this take (not tried again until the next one)
     failed: std::collections::HashSet<Uuid>,
+    /// Outputs that joined the take but have no folder to record into yet: said once, and tried
+    /// again whenever something changes (the folder may be chosen meanwhile)
+    without_folder: std::collections::HashSet<Uuid>,
+    /// Files that broke off while the take ran, and were said to have
+    broken: std::collections::HashSet<std::path::PathBuf>,
     /// Files closed while the take went on (an output removed, or one that got picture or sound
     /// its file had no track for); reported with the others when the take ends.
     closing: Vec<std::thread::JoinHandle<crate::file_sink::RecordingResult>>,
@@ -383,7 +388,15 @@ impl Engine {
         // Streams: Schlüssel aus dem Schlüsselbund
         let mut stream_targets = Vec::new();
         for n in &streams {
-            let key = crate::credentials::get(&crate::credentials::stream_key_name(n.id)).unwrap_or_default();
+            // The key is only sent to the server it was entered for (`credentials::stream_key`)
+            let key = match crate::stream_sink::key_for(n.id, &n.settings.stream) {
+                crate::credentials::StreamKey::Usable(key) => key,
+                crate::credentials::StreamKey::Missing => String::new(),
+                crate::credentials::StreamKey::ForAnotherServer(entered_for) => {
+                    errors.push(format!("{}: {}", n.name, crate::credentials::other_server_notice(entered_for.as_deref())));
+                    continue;
+                }
+            };
             match crate::stream_sink::location(&n.settings.stream, &key) {
                 Ok(loc) => stream_targets.push((n.id, n.settings.stream.clone(), loc)),
                 Err(e) => errors.push(format!("{}: {e:#}", n.name)),
@@ -392,6 +405,9 @@ impl Engine {
         if sinks.is_empty() && stream_targets.is_empty() {
             anyhow::bail!(errors.join("\n"));
         }
+        // The take begins without these outputs: said now (and once more with the take's result),
+        // not only when it is over.
+        self.notices.extend(errors.iter().cloned());
         // Erst jetzt beginnt die Aufnahme: alle Dateien sind bereit. Only now do the outputs get
         // their files, too: one attached while the others were still being set up took pictures
         // with times before the final start – and then, the start having moved, refused every
@@ -413,7 +429,7 @@ impl Engine {
             live.push((id, s));
         }
         let max_latency = files.iter().chain(streams.iter()).map(|n| output_latency(project, n.id)).fold(0.0, f64::max);
-        self.recording = Some(Recording { session, sinks, streams: live, max_latency, errors, folder_name: folder_name.clone(), failed, closing: Vec::new() });
+        self.recording = Some(Recording { session, sinks, streams: live, max_latency, errors, folder_name: folder_name.clone(), failed, without_folder: Default::default(), broken: Default::default(), closing: Vec::new() });
         self.update_virtual_camera();
         Ok(folder_name)
     }
@@ -437,24 +453,37 @@ impl Engine {
             if r.failed.contains(&n.id) || !self.outputs.contains_key(&n.id) {
                 continue;
             }
-            let has_video = !project.inputs(n.id, Media::Video).is_empty();
-            let has_audio = !project.inputs(n.id, Media::Audio).is_empty();
-            if !has_video && !has_audio {
+            // What the output delivers now: a picture of this size (or none), and these sound tracks
+            let size = (!project.inputs(n.id, Media::Video).is_empty()).then(|| n.output_size());
+            let stems: Vec<Uuid> = n.mix.channels.iter().map(|c| c.source_id).collect();
+            let tracks = crate::file_sink::track_ids(n.settings.file_recorder.audio_tracks, &stems);
+            let existing = r.sinks.iter().find(|(id, _)| *id == n.id).map(|(_, s)| s.clone());
+            if size.is_none() && tracks.is_empty() {
+                // Nothing arrives any more: its file ends here and stays with the take. Wired up
+                // again, the output goes on in a new one.
+                if let Some(old) = existing {
+                    old.end_at(session.elapsed(crate::clock::now()));
+                    self.close_recorder(n.id, true);
+                }
                 continue;
             }
-            let existing = r.sinks.iter().find(|(id, _)| *id == n.id).map(|(_, s)| s.clone());
-            if existing.as_ref().is_some_and(|s| !((has_video && !s.has_video()) || (has_audio && !s.has_audio()))) {
+            // Its file goes on for as long as it is made for just that. A picture or a sound it
+            // has no track for, one it has a track for but no longer gets, a picture of another
+            // size, another set of separate tracks: the output goes on in a new file (`fits`).
+            if existing.as_ref().is_some_and(|s| s.fits(size, &tracks)) {
                 continue;
             }
             let folder_name = r.folder_name.clone();
-            let made = match crate::locations::resolve_folder(&n.settings.file_recorder) {
-                Some(base) => crate::encode::check(crate::encode::Needs::Recording).and_then(|_| make_file_sink(project, n, &base, &folder_name, &file_stamp(), &session)),
-                // Asking for a folder in the middle of a take would hold everything up
-                None => Err(anyhow::anyhow!(mc_model::i18n::tr(
-                    "Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.",
-                    "Choose a folder for your recordings to start recording."
-                ))),
+            let Some(base) = crate::locations::resolve_folder(&n.settings.file_recorder) else {
+                // Asking for a folder in the middle of a take would hold everything up: the
+                // output is told to wait for one, once, and joins as soon as there is one.
+                let name = n.name.clone();
+                if self.recording.as_mut().is_some_and(|r| r.without_folder.insert(n.id)) {
+                    self.notices.push(format!("{name}: {}", mc_model::i18n::tr("Wähle einen Ordner für deine Aufnahmen, um aufzunehmen.", "Choose a folder for your recordings to start recording.")));
+                }
+                continue;
             };
+            let made = crate::encode::check(crate::encode::Needs::Recording).and_then(|_| make_file_sink(project, n, &base, &folder_name, &file_stamp(), &session));
             match made {
                 Ok(sink) => {
                     // The place in the take is taken only now that the new file is ready (setting
@@ -505,6 +534,28 @@ impl Engine {
         });
         if let Ok(handle) = spawned {
             r.closing.push(handle);
+        }
+    }
+
+    /// Is a file of this output being written right now? (Not for one whose file could not be
+    /// started, or that waits for a folder: it is part of the take's project, but records nothing.)
+    pub fn is_writing(&self, output: Uuid) -> bool {
+        self.recording.as_ref().is_some_and(|r| r.sinks.iter().any(|(id, sink)| *id == output && sink.error().is_none()))
+    }
+
+    /// Looks whether a file of the running take broke off (a full disk, a drive pulled out, an
+    /// encoder that gave up) and says so at once, in `notices` – each file once. Without this
+    /// nothing told before the take was stopped. Called with every frame of the interface.
+    pub fn check_recording(&mut self) {
+        let Some(r) = self.recording.as_mut() else { return };
+        for (_, sink) in &r.sinks {
+            if r.broken.contains(&sink.path) {
+                continue;
+            }
+            if let Some(error) = sink.error() {
+                r.broken.insert(sink.path.clone());
+                self.notices.push(format!("{}: {} – {error}", sink.output_name, mc_model::i18n::tr("die Aufnahme dieser Datei ist abgebrochen", "the recording of this file broke off")));
+            }
         }
     }
 
@@ -670,6 +721,16 @@ impl Engine {
             let handles: Vec<_> = r.sinks.into_iter().map(|(_, s)| std::thread::spawn(move || s.finish())).collect();
             // The files closed while the take went on belong to it, too
             let mut results: Vec<_> = handles.into_iter().chain(r.closing).filter_map(|h| h.join().ok()).collect();
+            // A file begun during a pause and replaced (the second cable of its output) or
+            // stopped before the take went on never got a picture or a sound: it is removed and
+            // not counted among the recordings.
+            results.retain(|file| {
+                if file.holds_nothing() {
+                    let _ = std::fs::remove_file(&file.path);
+                    return false;
+                }
+                true
+            });
             results.sort_by(|a, b| a.output_name.cmp(&b.output_name).then(a.take_offset.total_cmp(&b.take_offset)));
             let _ = tx.send((results, r.errors));
         });
@@ -745,11 +806,19 @@ fn followed(project: &Project, n: &mc_model::Node) -> Vec<crate::output::Follow>
 /// Größte Summe der Effektverzögerungen auf einem Weg in den Node (ohne ihn selbst) – dazu zählt
 /// auch, wie weit der Ton einer Quelle vorgezogen ist (negative Audio-Verzögerung).
 pub fn effect_delay(project: &Project, id: Uuid) -> f64 {
-    fn walk(p: &Project, id: Uuid, depth: usize) -> f64 {
-        if depth > 32 {
+    // `path`: the nodes on the way here. A project file can hold cables in a circle (wiring by hand
+    // refuses them, loading does not look): without this every round doubled the work.
+    // `known`: what is found already, so that no way is walked twice.
+    fn walk(p: &Project, id: Uuid, path: &mut Vec<Uuid>, known: &mut HashMap<Uuid, f64>) -> f64 {
+        if let Some(found) = known.get(&id) {
+            return *found;
+        }
+        if path.len() > 32 || path.contains(&id) {
             return 0.0;
         }
-        p.connections
+        path.push(id);
+        let longest = p
+            .connections
             .iter()
             .filter(|c| c.to == id && c.media == Media::Audio)
             .filter(|c| p.kind(c.from).is_some_and(|k| k != NodeKind::Guest))
@@ -762,11 +831,14 @@ pub fn effect_delay(project: &Project, id: Uuid) -> f64 {
                     Some(n) => n.sound_advance(),
                     None => 0.0,
                 };
-                own + walk(p, c.from, depth + 1)
+                own + walk(p, c.from, path, known)
             })
-            .fold(0.0, f64::max)
+            .fold(0.0, f64::max);
+        path.pop();
+        known.insert(id, longest);
+        longest
     }
-    walk(project, id, 0)
+    walk(project, id, &mut Vec::new(), &mut HashMap::new())
 }
 
 impl Engine {

@@ -69,6 +69,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
     Wait(f64),
+    Resolution(mc_model::settings::OutputResolution),
     Idle,
     Record,
     Pause,
@@ -181,8 +182,11 @@ fn key_combination(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
             "ctrl" | "strg" => modifiers.ctrl = true,
             "shift" | "umschalt" => modifiers.shift = true,
             "alt" => modifiers.alt = true,
+            "" => return None,
             name => {
-                let capitalized = name[..1].to_uppercase() + &name[1..];
+                // (by characters: a key name need not begin with a one-byte letter)
+                let mut letters = name.chars();
+                let capitalized = letters.next().map(|first| first.to_uppercase().collect::<String>() + letters.as_str())?;
                 let arrow = format!("Arrow{capitalized}");
                 key = Some([part, capitalized.as_str(), arrow.as_str()].into_iter().find_map(egui::Key::from_name)?);
             }
@@ -271,7 +275,7 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
         let (word, rest) = part.split_once(char::is_whitespace).map(|(w, r)| (w, r.trim())).unwrap_or((part, ""));
         let arg = (!rest.is_empty()).then_some(rest);
         let step = match (word, arg) {
-            ("wait", Some(s)) => Step::Wait(s.parse().map_err(|_| format!("wait: “{s}” is not a number of seconds"))?),
+            ("wait", Some(s)) => Step::Wait(s.parse().ok().filter(|seconds: &f64| seconds.is_finite() && (0.0..=86_400.0).contains(seconds)).ok_or_else(|| format!("wait: “{s}” is not a number of seconds"))?),
             ("idle", None) => Step::Idle,
             ("record", None) => Step::Record,
             ("pause", None) => Step::Pause,
@@ -389,6 +393,13 @@ pub fn parse(text: &str) -> Result<VecDeque<Step>, String> {
             ("shortcuts", a) => Step::Shortcuts(on(a)),
             ("enlarge", a) => Step::Enlarge(on(a)),
             ("choose", None) => Step::Choose,
+            ("resolution", Some(lines)) => Step::Resolution(match lines {
+                "720" => mc_model::settings::OutputResolution::Hd720,
+                "1080" => mc_model::settings::OutputResolution::Hd1080,
+                "1440" => mc_model::settings::OutputResolution::Qhd1440,
+                "2160" => mc_model::settings::OutputResolution::Uhd4k,
+                _ => return Err(format!("resolution: “{lines}” is none of 720, 1080, 1440, 2160")),
+            }),
             ("delete", None) => Step::Delete,
             ("status", None) => Step::Status,
             ("template", Some(t)) => Step::Template(project_template(t).ok_or_else(|| format!("template: no template “{t}”"))?),
@@ -589,6 +600,17 @@ impl App {
                     println!("choose: asked the desktop again");
                 }
                 _ => println!("choose: NO node selected"),
+            },
+            // The inspector's "Resolution" of the selected file output
+            Step::Resolution(resolution) => match self.selection {
+                Selection::Node(id) if self.project.kind(id) == Some(NodeKind::FileRecorder) => {
+                    if let Some(node) = self.project.node_mut(id) {
+                        node.settings.file_recorder.resolution = resolution;
+                    }
+                    self.changed();
+                    println!("resolution: {resolution:?}");
+                }
+                _ => println!("resolution: NO file output selected"),
             },
             Step::Delete => {
                 crate::canvas::delete_selection(self);
@@ -871,6 +893,8 @@ impl App {
             Step::Compact(on) => self.show_compact = on,
             Step::Shortcuts(on) => self.show_shortcuts = on,
             Step::Enlarge(on) => self.program.enlarged = on,
+            // (`new_project` refuses during a take, and the nodes listed would be the old project's)
+            Step::Template(_) if self.take_in_progress() => println!("template: NOT, a take is in progress"),
             Step::Template(template) => {
                 self.new_project(&mc_model::project::untitled_name(), Some(template));
                 println!("template: {template:?}, {} nodes: {}", self.project.nodes.len(), self.project.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", "));
@@ -893,6 +917,17 @@ impl App {
                     }
                     match n.kind {
                         NodeKind::FileRecorder => println!("status: “{}” records into {:?}", n.name, mc_engine::locations::resolve_folder(&n.settings.file_recorder)),
+                        // (whether there is a key and for which server – never the key itself)
+                        NodeKind::Stream => println!(
+                            "status: “{}” streams to {:?}, its key is {}",
+                            n.name,
+                            mc_engine::stream_sink::destination(&n.settings.stream),
+                            match mc_engine::stream_sink::key_for(n.id, &n.settings.stream) {
+                                mc_engine::credentials::StreamKey::Usable(_) => "usable".to_string(),
+                                mc_engine::credentials::StreamKey::Missing => "missing".to_string(),
+                                mc_engine::credentials::StreamKey::ForAnotherServer(server) => format!("for another server ({server:?})"),
+                            }
+                        ),
                         NodeKind::LogoOverlay => println!("status: “{}” shows the logo {:?}", n.name, n.settings.logo_overlay.logo),
                         _ => {}
                     }
@@ -968,6 +1003,11 @@ impl App {
                     if self.editor.export.sheet_open { "open" } else { "closed" },
                     if self.editor.normalize.open { "open" } else { "closed" }
                 );
+                println!("status: the question about unsaved work is {}", if self.is_asking_about_unsaved_work() { "open" } else { "closed" });
+                match &self.editor.player {
+                    Some(player) => println!("status: the edit's player is {} at {:.2} s", if player.is_playing() { "playing" } else { "standing" }, mc_model::edit::seconds(player.position())),
+                    None => println!("status: the edit's player has not been started"),
+                }
                 for clip in &self.project.edit.clips {
                     if let mc_model::edit::ClipContent::Logo(logo) = &clip.content {
                         println!("status: a logo clip shows {:?}", logo.logo);

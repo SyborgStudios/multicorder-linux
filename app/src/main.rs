@@ -248,6 +248,11 @@ fn selftest() -> anyhow::Result<()> {
     engine.toggle_pause();
     std::thread::sleep(Duration::from_secs(3));
     let (results, errors) = engine.stop_recording();
+    // What makes the test fail: scripts and installers go by the exit status
+    let mut failed = !errors.is_empty() || results.is_empty();
+    if results.is_empty() {
+        report += "Error: no file was recorded\n";
+    }
     for e in &errors {
         report += &format!("Error: {e}\n");
     }
@@ -267,16 +272,23 @@ fn selftest() -> anyhow::Result<()> {
         }
         if let Some(e) = &r.error {
             report += &format!("Error: {e}\n");
+            failed = true;
         }
         match mc_engine::sync_check::run(&r.path) {
             Ok(text) => report += &text,
-            Err(e) => report += &format!("Measuring: {e:#}\n"),
+            Err(e) => {
+                report += &format!("Measuring: {e:#}\n");
+                failed = true;
+            }
         }
     }
     let path = std::env::temp_dir().join("multicorder-selftest.txt");
     let _ = std::fs::write(&path, &report);
     print!("{report}");
     println!("→ {}", path.display());
+    if failed {
+        anyhow::bail!("the selftest did not pass (see the lines above)");
+    }
     Ok(())
 }
 

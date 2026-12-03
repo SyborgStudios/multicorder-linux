@@ -52,7 +52,7 @@ impl App {
             }
         }
         // Strg+Z: „Neu anordnen“ rückgängig (wie am Mac der einzige Rückgängig-Schritt der Fläche)
-        if self.mode == crate::app::Mode::Record && !ctx.wants_keyboard_input() && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
+        if self.mode == crate::app::Mode::Record && !ctx.wants_keyboard_input() && !crate::widgets::modal_is_open(ctx) && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z)) {
             if let Some(positions) = self.undo_positions.take() {
                 for (id, pos) in positions {
                     if let Some(n) = self.project.node_mut(id) {

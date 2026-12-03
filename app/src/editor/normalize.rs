@@ -68,11 +68,15 @@ impl NormalizeState {
 pub fn summary(outcome: &Outcome) -> String {
     let de = lang() == Lang::De;
     let mut parts: Vec<String> = Vec::new();
-    if outcome.gains.is_empty() {
-        parts.push(tr("Die Clips sind schon auf dem Ziel.", "The clips are at the target already.").into());
-    } else {
+    if !outcome.gains.is_empty() {
         let n = outcome.gains.len();
         parts.push(if de { format!("{n} Clip(s) normalisiert.") } else { format!("Normalized {n} clip(s).") });
+    } else if outcome.at_target > 0 {
+        parts.push(tr("Die Clips sind schon auf dem Ziel.", "The clips are at the target already.").into());
+    }
+    if outcome.silenced > 0 {
+        let n = outcome.silenced;
+        parts.push(if de { format!("{n} Clip(s) auf −∞ dB bleiben stumm.") } else { format!("{n} clip(s) at −∞ dB stay silent.") });
     }
     if outcome.skipped > 0 {
         let n = outcome.skipped;
@@ -207,6 +211,9 @@ impl App {
                         .collect();
                     levels.sort();
                     println!("normalized: {} changed, {} skipped, {} limited, {} over full scale | {}", outcome.gains.len(), outcome.skipped, outcome.limited, outcome.over_full_scale, levels.join(" | "));
+                    if outcome.silenced > 0 {
+                        println!("normalized: {} silenced clip(s) left silent", outcome.silenced);
+                    }
                 }
                 self.editor.show_for(summary(&outcome), 6.0);
             }

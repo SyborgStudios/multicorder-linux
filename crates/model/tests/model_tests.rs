@@ -867,3 +867,62 @@ fn a_mirrored_preview_puts_the_boxes_where_the_pictures_are_seen() {
     assert!(seen.on_screen(true).approx_eq(&frame));
     assert!(Rect::UNIT.on_screen(true).approx_eq(&Rect::UNIT));
 }
+
+/// A project file from somewhere else: the folder of its recordings is a folder name inside the
+/// recordings folder, whatever the file says.
+#[test]
+fn a_project_file_cannot_lead_out_of_the_recordings_folder() {
+    let base = std::path::Path::new("/home/someone/Videos");
+    for hostile in ["/tmp/elsewhere", "../../outside", "..", "a/../../b", "C:\\Users\\x"] {
+        let json = serde_json::json!({ "name": "Untitled Project", "recordingFolderName": hostile }).to_string();
+        let p = Project::from_json(&json).unwrap();
+        let folder = mc_model::naming::project_folder(&p.name, p.recording_folder_name.as_deref(), &[base.to_path_buf()]);
+        let path = base.join(&folder);
+        assert!(path.starts_with(base) && path.parent() == Some(base), "{hostile:?} → {path:?}");
+        assert!(!folder.contains('/') && !folder.starts_with('.'), "{hostile:?} → {folder:?}");
+    }
+    // A name as the app writes it stays as it is
+    let json = serde_json::json!({ "name": "Show", "recordingFolderName": "Untitled Project 3" }).to_string();
+    assert_eq!(Project::from_json(&json).unwrap().recording_folder_name.as_deref(), Some("Untitled Project 3"));
+}
+
+/// A second picture switches a single-picture output to picture-in-picture by itself – but not
+/// by "choosing by hand", which would switch Smart Cut off.
+#[test]
+fn a_second_picture_leaves_smart_cut_on() {
+    let mut p = Project::new("Show");
+    let (a, b) = (p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]), p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]));
+    let out = p.add_node(NodeKind::FileRecorder, None, [0.0, 0.0]);
+    p.connect(a, out, Media::Video).unwrap();
+    p.node_mut(out).unwrap().composition.automation = Some(Default::default());
+    p.connect(b, out, Media::Video).unwrap();
+    assert!(p.node(out).unwrap().composition.automation.is_some(), "Smart Cut stays on");
+    assert_eq!(p.node(out).unwrap().composition.layers.len(), 2);
+}
+
+/// The longest way into a node is found without walking every way: compositings feeding each
+/// other in pairs double the number of ways with every pair.
+#[test]
+fn the_depth_of_a_wide_graph_is_found_at_once() {
+    let mut p = Project::new("Ladder");
+    let source = p.add_node(NodeKind::TestPattern, None, [0.0, 0.0]);
+    let mut pair = [p.add_node(NodeKind::Compositing, None, [0.0, 0.0]), p.add_node(NodeKind::Compositing, None, [0.0, 0.0])];
+    for c in pair {
+        p.connections.push(mc_model::Connection { id: Uuid::new_v4(), from: source, to: c, media: Media::Video });
+    }
+    for _ in 0..40 {
+        let next = [p.add_node(NodeKind::Compositing, None, [0.0, 0.0]), p.add_node(NodeKind::Compositing, None, [0.0, 0.0])];
+        for from in pair {
+            for to in next {
+                p.connections.push(mc_model::Connection { id: Uuid::new_v4(), from, to, media: Media::Video });
+            }
+        }
+        pair = next;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(p.chain_depth(pair[0]));
+    });
+    let depth = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("found without walking 2^40 ways");
+    assert_eq!(depth, 40);
+}

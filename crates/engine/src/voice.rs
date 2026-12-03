@@ -149,6 +149,8 @@ fn run(id: Uuid, config: Arc<Mutex<VoiceConfig>>, output: Arc<AudioTimeline>, st
     let mut enhanced = ndarray::Array2::<f32>::zeros((1, BLOCK));
     // Verzögerungsleitung für den ausgeschalteten Zustand (gleiche Latenz)
     let mut delay_line: std::collections::VecDeque<f32> = std::iter::repeat_n(0.0, DELAY_SAMPLES as usize * CHANNELS).collect();
+    // The voice after "Remove Rumble", held back as long: what goes on when noise removal is off
+    let mut filtered_line: std::collections::VecDeque<f32> = std::iter::repeat_n(0.0, DELAY_SAMPLES as usize).collect();
     let mut out = vec![0f32; BLOCK * CHANNELS];
     while !stop.load(Ordering::SeqCst) {
         let cfg = config.lock().clone();
@@ -179,31 +181,31 @@ fn run(id: Uuid, config: Arc<Mutex<VoiceConfig>>, output: Arc<AudioTimeline>, st
                 delay_line.push_back(*v);
             }
             let delayed: Vec<f32> = delay_line.drain(..BLOCK * CHANNELS).collect();
+            // Tiefenfilter auf Mono (Stimme) – in every block, so that its held-back copy has no gaps
+            for i in 0..BLOCK {
+                let mut l = sum[i * 2];
+                let mut r = sum[i * 2 + 1];
+                if cfg.settings.low_cut {
+                    l = hp[0].process(l);
+                    r = hp[1].process(r);
+                }
+                mono[[0, i]] = (l + r) * 0.5;
+                filtered_line.push_back(mono[[0, i]]);
+            }
+            let filtered: Vec<f32> = filtered_line.drain(..BLOCK).collect();
             if bypass {
                 out.copy_from_slice(&delayed);
             } else {
-                // Tiefenfilter auf Mono (Stimme), dann Entrauschen
-                for i in 0..BLOCK {
-                    let mut l = sum[i * 2];
-                    let mut r = sum[i * 2 + 1];
-                    if cfg.settings.low_cut {
-                        l = hp[0].process(l);
-                        r = hp[1].process(r);
-                    }
-                    mono[[0, i]] = (l + r) * 0.5;
-                }
+                // dann Entrauschen
                 let processed: Vec<f32> = if atten_limit(cfg.settings.noise_removal).is_some() {
                     if df.process(mono.view(), enhanced.view_mut()).is_err() {
                         enhanced.assign(&mono);
                     }
                     enhanced.iter().copied().collect()
                 } else {
-                    // ohne Entrauschen dieselbe Verzögerung einhalten
-                    let mut v: Vec<f32> = Vec::with_capacity(BLOCK);
-                    for i in 0..BLOCK {
-                        v.push(delayed[i * 2] * 0.5 + delayed[i * 2 + 1] * 0.5);
-                    }
-                    v
+                    // ohne Entrauschen dieselbe Verzögerung einhalten – with the rumble removed,
+                    // if that is on (taken from the unfiltered input, the switch did nothing here)
+                    filtered
                 };
                 let mut voice = processed;
                 if cfg.settings.leveling {

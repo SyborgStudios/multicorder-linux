@@ -108,3 +108,46 @@ fn clip_volume_goes_up_to_24_decibels() {
     assert_eq!(gain_text(-3.5, 1), "−3.5 dB");
     assert_eq!(gain_text(0.01, 1), "0.0 dB");
 }
+
+/// A clip pulled all the way down ("−∞ dB") is silent on purpose: normalizing leaves it so.
+#[test]
+fn a_clip_silenced_by_its_volume_stays_silent() {
+    let (silenced, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let pieces = [piece(silenced, mc_model::mix::MIN_GAIN_DB, level(-20.0, -10.0)), piece(other, 0.0, level(-20.0, -10.0))];
+    for scope in [Scope::EachClip, Scope::Together] {
+        for measure in [Measure::Loudness, Measure::Peak] {
+            let settings = AudioNormalization { measure, target: measure.default_target(), scope };
+            let outcome = settings.outcome(&pieces);
+            assert_eq!(outcome.gains.get(&silenced), None, "{scope:?} {measure:?}");
+            assert!(outcome.gains.contains_key(&other), "{scope:?} {measure:?}");
+        }
+    }
+}
+
+/// What the notice is made of says what happened – not "at the target already" when nothing
+/// could be measured, and not "would need more" for a clip that would go below the lowest volume.
+#[test]
+fn the_outcome_tells_silenced_unmeasurable_and_unchanged_apart() {
+    let (silenced, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let each = AudioNormalization { measure: Measure::Loudness, target: -16.0, scope: Scope::EachClip };
+    let outcome = each.outcome(&[piece(silenced, mc_model::mix::MIN_GAIN_DB, level(-20.0, -10.0)), piece(other, 4.0, level(-20.0, -10.0))]);
+    assert_eq!((outcome.gains.len(), outcome.silenced, outcome.at_target, outcome.skipped), (0, 1, 1, 0));
+
+    // Only silenced clips: nothing is at a target, nothing changes
+    let outcome = each.outcome(&[piece(silenced, mc_model::mix::MIN_GAIN_DB, level(-20.0, -10.0))]);
+    assert_eq!((outcome.gains.len(), outcome.silenced, outcome.at_target, outcome.skipped), (0, 1, 0, 0));
+
+    // All together, and nothing above the loudness gate at the volumes they have: not measurable
+    let together = AudioNormalization { measure: Measure::Loudness, target: -16.0, scope: Scope::Together };
+    let outcome = together.outcome(&[piece(other, -55.0, level(-20.0, -10.0))]);
+    assert_eq!((outcome.gains.len(), outcome.skipped, outcome.at_target), (0, 1, 0));
+
+    // A loud clip sets the change for all; one that is very low already ends at the bottom –
+    // that is not "more than the volume goes"
+    let (loud, low) = (Uuid::new_v4(), Uuid::new_v4());
+    let down = AudioNormalization { measure: Measure::Peak, target: -30.0, scope: Scope::Together };
+    let outcome = down.outcome(&[piece(loud, 0.0, level(-10.0, -1.0)), piece(low, -40.0, level(-10.0, -1.0))]);
+    assert!(near(outcome.gains.get(&loud), -29.0));
+    assert_eq!(outcome.gains.get(&low), Some(&mc_model::mix::MIN_GAIN_DB));
+    assert_eq!(outcome.limited, 0);
+}

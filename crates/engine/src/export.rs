@@ -218,7 +218,7 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
         let to_enc = encode::to_encoder(enc);
         let parse = encode::parser(codec);
         desc += &format!(
-            "appsrc name=v format=time is-live=false block=true max-bytes=67108864 \
+            "appsrc name=v format=time is-live=false block=false max-bytes=67108864 \
                caps=video/x-raw,format=RGBA,width={w},height={h},framerate={fps}/1,colorimetry=sRGB \
              ! queue ! {to_enc} ! {enc} name=enc ! {parse} ! queue ! mux. "
         );
@@ -232,7 +232,7 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
             }
         };
         desc += &format!(
-            "appsrc name=a format=time is-live=false block=true max-bytes=4000000 \
+            "appsrc name=a format=time is-live=false block=false max-bytes=4000000 \
                caps=audio/x-raw,format=F32LE,rate=48000,channels=2,layout=interleaved,channel-mask=(bitmask)0x3 \
              ! queue ! {enc} ! queue ! mux. "
         );
@@ -240,6 +240,16 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
     desc += &format!("{mux} ! filesink name=file async=false");
     let pipeline = gst::parse::launch(&desc)?.downcast::<gst::Pipeline>().map_err(|_| anyhow!("keine Pipeline"))?;
     pipeline.by_name("file").unwrap().set_property("location", job.path.to_string_lossy().as_ref());
+    // A film that starts at once ("faststart") is written twice: first into a file of its own,
+    // then into place with its table in front. That first file belongs next to the film – left
+    // to the muxer it is in /tmp, which is memory on many systems and too small for a long film.
+    let scratch = (!matches!(job.format, ExportFormat::Wav)).then(|| {
+        let name = job.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        job.path.with_file_name(format!(".{name}.writing"))
+    });
+    if let (Some(scratch), Some(mux)) = (&scratch, pipeline.by_name("mux")) {
+        mux.set_property("faststart-file", scratch.to_string_lossy().as_ref());
+    }
     if let Some(enc) = pipeline.by_name("enc") {
         let bpp = if job.format == ExportFormat::Hevc { 0.17 * 0.65 } else { 0.17 };
         let bitrate = (w as f64 * h as f64 * fps as f64 * bpp) as u64;
@@ -259,6 +269,18 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
             }
         }
         Ok(())
+    };
+    // Hands a buffer on once the pipeline has room for it – waiting with an eye on errors and on
+    // Cancel. (A push that waits by itself never returns when an element behind it has failed.)
+    let push = |src: &gst_app::AppSrc, buffer: gst::Buffer, what: &str| -> Result<()> {
+        while src.current_level_bytes() >= src.max_bytes() {
+            check_bus()?;
+            if progress.cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        src.push_buffer(buffer).map(|_| ()).map_err(|e| anyhow!("{what}: {e:?}"))
     };
     let result = (|| -> Result<Option<LoudnessResult>> {
         let mut master = Master::new(gain, target.is_some());
@@ -282,14 +304,14 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
                     b.set_pts(gst::ClockTime::from_nseconds((i as f64 / fps as f64 * 1e9).round() as u64));
                     b.set_duration(gst::ClockTime::from_nseconds((1e9 / fps as f64).round() as u64));
                 }
-                v.push_buffer(buf).map_err(|e| anyhow!("Video: {e:?}"))?;
+                push(v, buf, "Video")?;
             }
             if let Some(a) = asrc.as_ref() {
                 let upto = if video { ((i + 1) * audio_step).min(total) } else { ((i + 1) * 4800).min(total) };
                 let first = master.emitted;
                 let data = master.take(tl, start, &mut read, upto, total);
                 if !data.is_empty() {
-                    a.push_buffer(audio_buffer(&data, first)).map_err(|e| anyhow!("Ton: {e:?}"))?;
+                    push(a, audio_buffer(&data, first), "Ton")?;
                 }
             }
             check_bus()?;
@@ -300,14 +322,21 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
             let first = master.emitted;
             let data = master.take(tl, start, &mut read, total, total);
             if !data.is_empty() {
-                a.push_buffer(audio_buffer(&data, first)).map_err(|e| anyhow!("Ton: {e:?}"))?;
+                push(a, audio_buffer(&data, first), "Ton")?;
             }
             let _ = a.end_of_stream();
         }
         if let Some(v) = vsrc.as_ref() {
             let _ = v.end_of_stream();
         }
-        for m in bus.iter_timed(gst::ClockTime::from_seconds(60)) {
+        // Finishing can take long (the film is written into place once more, and a slow disk
+        // takes its time). The wait ends with the end of the stream, with an error or with
+        // Cancel – never by itself: a film cut off on the way would count as saved.
+        loop {
+            if progress.cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let Some(m) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) else { continue };
             match m.view() {
                 gst::MessageView::Eos(_) => break,
                 gst::MessageView::Error(e) => bail!("{} ({:?})", e.error(), e.debug()),
@@ -321,6 +350,10 @@ pub fn export(gpu: Arc<Gpu>, tl: &EditTimeline, job: &ExportJob, progress: &Expo
         Ok(Some(LoudnessResult { before: if target.is_none() { after } else { before }, after, true_peak: master.meter.true_peak_db() }))
     })();
     let _ = pipeline.set_state(gst::State::Null);
+    // (the muxer removes its first file when it is done with it; not when it was stopped)
+    if let Some(scratch) = &scratch {
+        let _ = std::fs::remove_file(scratch);
+    }
     match result {
         Ok(loudness) => {
             progress.set(1.0);

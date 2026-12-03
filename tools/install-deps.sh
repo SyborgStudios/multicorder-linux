@@ -215,6 +215,12 @@ case "$gpus" in *nvidia*) say "An NVIDIA card: its own driver brings Vulkan and 
 [ -z "$portal" ] && say "The desktop (${XDG_CURRENT_DESKTOP:-not known here}) decides which portal backend captures screens: xdg-desktop-portal-gnome, -kde, -wlr, -hyprland or -cosmic. It usually comes with the desktop."
 
 if [ "$run" -eq 1 ]; then
+    # What there is to know about the commands comes before they run – a note about a command
+    # that fails (stale package lists) or that fetches an installer is of no use afterwards.
+    if [ -n "$notes" ]; then
+        printf '%s' "$notes" | sed 's/^/# /'
+        echo
+    fi
     # (a loop over the lines, not a pipe: the commands keep the terminal for sudo's question)
     IFS='
 '
@@ -225,8 +231,8 @@ if [ "$run" -eq 1 ]; then
     unset IFS
 else
     printf '%s' "$commands"
-fi
-if [ -n "$notes" ]; then
-    echo
-    printf '%s' "$notes" | sed 's/^/# /'
+    if [ -n "$notes" ]; then
+        echo
+        printf '%s' "$notes" | sed 's/^/# /'
+    fi
 fi

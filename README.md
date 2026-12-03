@@ -136,6 +136,17 @@ Not tried there yet: a window through the share dialog, a camera's picture, gues
 livestream, the keyring. The virtual camera for programs that do not use PipeWire (the
 v4l2loopback kernel module) cannot be set up from inside a sandbox.
 
+The sandbox is not a tight one, because a recording program needs the hardware. What the bundle
+may reach, by its manifest (`packaging/flatpak`): every device your user may open (the graphics
+card, and cameras that are plain V4L2 devices); PipeWire and PulseAudio directly, for
+microphones, cameras and its own virtual camera and microphone – which also means it could
+take what other programs play or show without a question from the desktop; the network (a
+livestream, guests, the model for the captions); your Videos folder, and other folders only
+when you choose them in a dialog; and the desktop's keyring for its stream keys, a service
+that does not keep one program's secrets from another that may talk to it. It may not read
+the rest of your home folder, and it owns no name on the session bus: the icon in the panel
+answers under the program's own connection.
+
 ### With an AI coding agent
 
 The repository carries a skill for coding agents, [`.claude/skills/install-multicorder`](.claude/skills/install-multicorder/SKILL.md).
@@ -336,8 +347,8 @@ pictures wait for the graphics card, and how often the interface draws.
 
 Headless trial runs of the engine live in `crates/engine/examples` (`record`, `formats`,
 `multi_record`, `join_take`, `sources`, `compose`, `effects`, `voice`, `loopback`, `stream`,
-`chain`, `guest`, `vcam`, `vmic`, `edit_export`, `transcribe` …); `gpu_info` shows what the
-graphics driver offers.
+`stream_key`, `chain`, `guest`, `vcam`, `vmic`, `edit_export`, `transcribe` …); `gpu_info` shows
+what the graphics driver offers.
 The app itself can be driven by a script for end-to-end checks and pictures of each state. A
 script cannot answer the dialog for the recordings folder, so it is given one:
 
@@ -393,6 +404,17 @@ and `ffprobe`; its last part opens the first camera and microphone for a few sec
 tools/capture-sandbox.sh tools/workflow-test.sh
 ```
 
+What a review of the whole code found before the repository went public, each part something
+that went wrong before: cables set during a pause; an output whose picture is deleted, whose
+resolution is changed or whose separate sound tracks change while it records (it goes on in a
+new file); a disk that runs full under one file of a take; "Open …" during a take and over work
+that is in no project file; keys typed behind a dialog; renaming a node; a stream key and the
+server it was entered for (needs `ffprobe` and `unshare`):
+
+```sh
+tools/capture-sandbox.sh tools/review-test.sh
+```
+
 The Flatpak is tried there too, as it is installed: inside its own sandbox, where paths and
 permissions are not those of a program started from the build folder, and with a home folder of
 its own, so that your projects and settings are neither read nor written (it may run while your
@@ -428,11 +450,11 @@ multicorder --selftest-sync-click --microphone NAME   # audible: the clicks alon
 | `MULTICORDER_SYNC_SPEAKER=<output device>` | the output "Check Sync" plays its clicks on |
 | `MULTICORDER_RECORDINGS=<folder>` | record and export into this folder and ask for none (scripts, trial runs) |
 | `MULTICORDER_TIMING=1` | print how evenly outputs and interface draw (to stderr) |
+| `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
+| `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
 
 If Multicorder ever ends by itself, what it said last is in `~/.local/state/multicorder/crash.log`
 (in the Flatpak: `~/.var/app/com.syborgstudios.multicorder/.local/state/multicorder/`).
-| `MULTICORDER_GUEST_SERVER` | meeting point for guests (default `https://multicorder.net`) |
-| `WGPU_BACKEND=vulkan\|gl`, `WGPU_POWER_PREF=low\|high` | graphics API and card |
 
 ## Contributing
 

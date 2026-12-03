@@ -42,12 +42,38 @@ pub struct RecordingResult {
     /// Seconds into the take where the file begins: 0, or later for an output that joined the
     /// take while it was running (the edit puts the file there).
     pub take_offset: f64,
+    /// Seconds of the take the file was open for. 0 when it began and ended at the same moment
+    /// of the take – begun during a pause and replaced or stopped before the take went on.
+    pub open_for: f64,
+}
+
+impl RecordingResult {
+    /// Was the file open for no time of the take at all, and holds nothing? It is no recording
+    /// then, only what an empty container leaves behind (a few hundred bytes no player opens).
+    pub fn holds_nothing(&self) -> bool {
+        self.error.is_none() && self.open_for < 0.05 && self.duration <= 0.0 && self.video_frames == 0
+    }
+}
+
+/// The sound tracks of a file: None = the mix, Some(id) = an input's own track. No inputs: none.
+pub fn track_ids(tracks: AudioTracks, stems: &[Uuid]) -> Vec<Option<Uuid>> {
+    if stems.is_empty() {
+        return Vec::new();
+    }
+    let separate = stems.iter().map(|id| Some(*id));
+    match tracks {
+        AudioTracks::Mix => vec![None],
+        AudioTracks::Separate => separate.collect(),
+        AudioTracks::MixAndSeparate => std::iter::once(None).chain(separate).collect(),
+    }
 }
 
 pub struct FileSink {
     pub output: Uuid,
     pub output_name: String,
     pub path: PathBuf,
+    /// The size of its picture (None: a file without one)
+    size: Option<(u32, u32)>,
     pipeline: gst::Pipeline,
     video: Option<gst_app::AppSrc>,
     /// Tonspuren: None = Mix, Some(id) = getrennte Spur eines Eingangs
@@ -223,6 +249,7 @@ impl FileSink {
             output,
             output_name: output_name.to_string(),
             path,
+            size,
             pipeline,
             video,
             audio,
@@ -257,6 +284,22 @@ impl FileSink {
         self.video.is_some()
     }
 
+    /// Is the file made for just what its output delivers now – a picture of this size (or none)
+    /// and these sound tracks? Its tracks are fixed when it is made. Fed a picture of another
+    /// size it would hold scrambled or standing pictures; and a track that gets nothing any more
+    /// holds up all the others (the muxer waits for it and writes nothing, while what arrives
+    /// piles up in memory).
+    pub fn fits(&self, size: Option<(u32, u32)>, tracks: &[Option<Uuid>]) -> bool {
+        self.size == size && self.audio.iter().map(|(id, _)| *id).eq(tracks.iter().copied())
+    }
+
+    /// What went wrong while writing (a full disk, an encoder that gave up), as soon as it is
+    /// known. The file takes nothing more from then on.
+    pub fn error(&self) -> Option<String> {
+        self.check_bus();
+        self.error.lock().clone()
+    }
+
     pub fn has_audio(&self) -> bool {
         !self.audio.is_empty()
     }
@@ -287,15 +330,26 @@ impl FileSink {
             let _ = a.end_of_stream();
         }
         let bus = self.pipeline.bus().unwrap();
-        let msg = bus.timed_pop_filtered(gst::ClockTime::from_seconds(15), &[gst::MessageType::Eos, gst::MessageType::Error]);
+        // (a file that broke off may never come to its end: the others are not kept waiting for it)
+        let patience = if self.error.lock().is_some() { 2 } else { 15 };
+        let msg = bus.timed_pop_filtered(gst::ClockTime::from_seconds(patience), &[gst::MessageType::Eos, gst::MessageType::Error]);
         if let Some(m) = msg {
             if let gst::MessageView::Error(e) = m.view() {
-                *self.error.lock() = Some(e.error().to_string());
+                // (the first error says what happened; later ones follow from it)
+                self.error.lock().get_or_insert_with(|| e.error().to_string());
             }
         } else {
-            *self.error.lock() = Some("Datei wurde nicht rechtzeitig abgeschlossen".into());
+            // (an error met while recording says more than that the file then did not close)
+            self.error.lock().get_or_insert_with(|| mc_model::i18n::tr("Die Datei wurde nicht rechtzeitig abgeschlossen.", "The file was not finished in time.").to_string());
         }
         let _ = self.pipeline.set_state(gst::State::Null);
+        // Where the file ended on the take's clock: where its output went on in another file, or
+        // where the take stopped
+        let take_end = self.session.stop_time().map(|t| self.session.elapsed(t));
+        let end = match (*self.end_time.lock(), take_end) {
+            (Some(replaced), Some(stopped)) => replaced.min(stopped),
+            (replaced, stopped) => replaced.or(stopped).unwrap_or(f64::INFINITY),
+        };
         RecordingResult {
             output: self.output,
             output_name: self.output_name.clone(),
@@ -315,6 +369,7 @@ impl FileSink {
                 self.audio.iter().map(|(id, _)| id.is_none() || !has_mix).collect()
             },
             take_offset: self.take_offset(),
+            open_for: (end - self.take_offset()).max(0.0),
         }
     }
 
@@ -333,6 +388,11 @@ impl FileSink {
 impl Sink for FileSink {
     fn video(&self, gpu: &Gpu, texture: &Arc<wgpu::Texture>, time: f64) {
         let Some(v) = &self.video else { return };
+        // A file that broke off takes nothing more: handed on regardless, every picture would
+        // stay in memory (the pipeline no longer takes them off, and its limit does not hold).
+        if self.error.lock().is_some() {
+            return;
+        }
         let Some(rel) = self.session.relative_time(time) else { return };
         // A file that joined the take begins there; one whose output went on in a new file ends
         let begin = self.take_offset();
@@ -379,6 +439,11 @@ impl Sink for FileSink {
 
     fn audio(&self, index: i64, mix: &[f32], stems: &[(Uuid, Vec<f32>)]) {
         if self.audio.is_empty() {
+            return;
+        }
+        // (a file without a picture learns of an error only here)
+        self.check_bus();
+        if self.error.lock().is_some() {
             return;
         }
         let t = crate::clock::index_to_seconds(index);

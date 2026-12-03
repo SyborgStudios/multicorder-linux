@@ -9,7 +9,7 @@ Start from `tools/check-system.sh` - most of what follows shows up there as a li
 
 | What you see | What it means | What to do |
 |---|---|---|
-| pacman: `target not found` for every package, with `database file for 'core' does not exist` | no package lists yet (fresh install) | `pacman -Sy …`, or a full `pacman -Syu` |
+| pacman: `target not found` for every package, with `database file for 'core' does not exist` | no package lists yet (fresh install) | `sudo pacman -Syu --needed …`: the lists and the pending updates together (what `tools/install-deps.sh` prints). Never `-Sy` alone: packages from new lists on a system that is not updated is a partial upgrade, which Arch does not support |
 | pacman: `rust and rustup are in conflict` | both provide cargo | keep the one that is there; with rustup: `rustup default stable` |
 | apt: `Unable to locate package gstreamer1.0-…` | the `universe` component is off (Ubuntu), or the lists are stale | `sudo add-apt-repository universe`, `sudo apt-get update` |
 | apt: `Unable to locate package rustup` | Debian 12 has no such package | the installer from rustup.rs (tell the user first) |

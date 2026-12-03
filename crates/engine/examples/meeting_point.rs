@@ -116,6 +116,11 @@ fn handle(mut s: TcpStream, rooms: Rooms, site: PathBuf) {
         return;
     }
     let rel = if path.ends_with('/') { format!("{path}index.html") } else { path.to_string() };
+    // Only what lies in the site's folder: a path with ".." would serve any file of this user
+    if std::path::Path::new(rel.trim_start_matches('/')).components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        json(&mut s, 404, serde_json::json!({ "error": "not-found" }));
+        return;
+    }
     let file = site.join(rel.trim_start_matches('/'));
     match std::fs::read(&file) {
         Ok(bytes) => {

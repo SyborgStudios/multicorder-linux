@@ -165,3 +165,130 @@ fn a_new_project_gets_a_folder_without_recordings() {
     assert!(p.edit.clips.is_empty() && p.edit.imported_takes.is_empty(), "the edit starts empty");
     assert_eq!(p.recording_folder_name, None);
 }
+
+/// The number has to survive the cut to 120 characters, or every candidate names the same folder
+/// and the search never ends.
+#[test]
+fn a_very_long_name_still_gets_a_folder_of_its_own() {
+    let base = std::env::temp_dir().join(format!("new-project-long-{}", Uuid::new_v4()));
+    let long = "x".repeat(130);
+    for taken in [long.clone(), format!("{} 2", "x".repeat(118))] {
+        let folder = base.join(mc_model::naming::sanitize(&taken));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Camera 2026-12-01 09-00-00.mp4"), b"").unwrap();
+    }
+    // On a thread of its own: an endless search fails the test instead of hanging it
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (name, at) = (long.clone(), base.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(mc_model::naming::fresh_name(&name, Some(&at)));
+    });
+    let fresh = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the search for a free name ends");
+    assert_eq!(fresh, format!("{} 3", "x".repeat(118)), "shortened so that the number stays");
+    assert!(!base.join(mc_model::naming::sanitize(&fresh)).exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A name that leaves no folder name (only dots) has no folder to compare: the recordings folder
+/// itself is not it.
+#[test]
+fn a_name_without_a_folder_name_is_not_taken_for_the_recordings_folder() {
+    let base = std::env::temp_dir().join(format!("new-project-dots-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(base.join("Interview")).unwrap();
+    assert_eq!(mc_model::naming::sanitize("..."), "");
+    assert_eq!(mc_model::naming::fresh_name("...", Some(&base)), "...");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn upright(name: &str, seconds: f64) -> MediaItem {
+    let mut m = movie(name, seconds, &[]);
+    m.width = 1080;
+    m.height = 1920;
+    m
+}
+
+/// A file in the other format lies on a hidden track of its own: a file placed after it must not
+/// land there and cut it.
+#[test]
+fn a_file_in_the_other_format_keeps_its_hidden_track_to_itself() {
+    let mut main = movie("Main", 10.0, &[]);
+    main.output_id = Some(Uuid::new_v4());
+    let mut vertical = upright("Vertical", 10.0);
+    vertical.output_id = Some(Uuid::new_v4());
+    // A third output in the edit's format joined 5 s into the take
+    let mut wide = movie("Wide", 5.0, &[]);
+    wide.output_id = Some(Uuid::new_v4());
+    wide.take_offset = ticks(5.0);
+    let mut t = EditTimeline::default();
+    t.append_take(&[main, vertical, wide], Uuid::new_v4());
+    let hidden = clips_of(&t, "Vertical", TrackKind::Video);
+    assert_eq!(hidden.iter().map(|c| (c.start, c.duration)).collect::<Vec<_>>(), vec![(0, ticks(10.0))], "whole, not cut where the third file begins");
+    assert!(t.track(hidden[0].track_id).unwrap().is_off);
+    let joined = clips_of(&t, "Wide", TrackKind::Video);
+    assert_eq!(joined.len(), 1);
+    assert_ne!(joined[0].track_id, hidden[0].track_id);
+    assert!(!t.track(joined[0].track_id).unwrap().is_off, "the joined camera is to be seen");
+    assert!(!t.track(clips_of(&t, "Main", TrackKind::Video)[0].track_id).unwrap().is_off);
+}
+
+/// The file the take begins with decides the edit's format – not the one whose name sorts first.
+#[test]
+fn the_first_file_of_the_take_decides_the_format() {
+    let mut alpha = upright("Alpha", 5.0);
+    alpha.output_id = Some(Uuid::new_v4());
+    alpha.take_offset = ticks(5.0);
+    let mut main = movie("Main", 10.0, &[]);
+    main.output_id = Some(Uuid::new_v4());
+    let mut t = EditTimeline::default();
+    t.append_take(&[alpha, main], Uuid::new_v4());
+    assert_eq!(t.settings.orientation, mc_model::settings::Orientation::Landscape);
+    assert!(!t.track(clips_of(&t, "Main", TrackKind::Video)[0].track_id).unwrap().is_off, "the take's picture is to be seen");
+    assert!(t.track(clips_of(&t, "Alpha", TrackKind::Video)[0].track_id).unwrap().is_off);
+}
+
+/// Where an output went on in a new file, the two files meet: the first clip is not cut back to a
+/// whole frame while the second begins at its exact place.
+#[test]
+fn an_output_that_went_on_in_a_new_file_leaves_no_hole() {
+    let output = Uuid::new_v4();
+    let mut first = movie("Cam", 10.013, &[]);
+    first.output_id = Some(output);
+    let mut second = movie("Cam", 8.0, &[]);
+    second.output_id = Some(output);
+    second.take_offset = ticks(10.013);
+    let mut t = EditTimeline::default();
+    t.append_take(&[first, second], Uuid::new_v4());
+    for kind in [TrackKind::Video, TrackKind::Audio] {
+        let clips = clips_of(&t, "Cam", kind);
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].track_id, clips[1].track_id);
+        assert_eq!(clips[0].end(), clips[1].start, "{kind:?}: no hole between the two files");
+        assert!(clips[0].source_start + clips[0].duration <= ticks(10.013), "not beyond the first file's material");
+    }
+
+    // A sound file that went on as a movie (the picture cable came later), as in the docs' run
+    let late = Uuid::new_v4();
+    let mut voice = sound("Late", 1.79, &[]);
+    voice.output_id = Some(late);
+    voice.take_offset = ticks(2.27);
+    let mut picture = movie("Late", 6.0, &[]);
+    picture.output_id = Some(late);
+    picture.take_offset = ticks(4.05);
+    let mut t = EditTimeline::default();
+    t.append_take(&[voice, picture], Uuid::new_v4());
+    let sounds = clips_of(&t, "Late", TrackKind::Audio);
+    assert_eq!(sounds.len(), 2);
+    assert_eq!(sounds[0].end(), sounds[1].start);
+
+    // A real pause between the files stays one: nothing is stretched over it
+    let paused = Uuid::new_v4();
+    let mut before = movie("Paused", 4.0, &[]);
+    before.output_id = Some(paused);
+    let mut after = movie("Paused", 4.0, &[]);
+    after.output_id = Some(paused);
+    after.take_offset = ticks(6.0);
+    let mut t = EditTimeline::default();
+    t.append_take(&[before, after], Uuid::new_v4());
+    let clips = clips_of(&t, "Paused", TrackKind::Video);
+    assert_eq!((clips[0].end(), clips[1].start), (ticks(4.0), ticks(6.0)));
+}

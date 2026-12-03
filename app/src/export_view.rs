@@ -112,15 +112,17 @@ impl ExportState {
     pub fn forget_project(&mut self) {
         self.sheet_open = false;
         self.existing = None;
+        // The name and the folder for the next render are the new project's in any case – a
+        // rendering that runs has its own
+        self.name.clear();
+        self.destination = None;
+        self.files.clear();
+        self.scanned = None;
         if matches!(self.status, ExportStatus::Exporting(..)) {
             return;
         }
         self.status = ExportStatus::Idle;
-        self.name.clear();
         self.exported.clear();
-        self.destination = None;
-        self.files.clear();
-        self.scanned = None;
     }
 }
 
@@ -212,9 +214,9 @@ pub fn sheet(app: &mut App, ctx: &egui::Context, p: &Palette) {
 /// Einstellungen, Fortschritt und Ergebnis – im Export-Bereich und im Fenster über dem Schnitt.
 fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
     let tl = app.project.edit.clone();
-    if app.editor.export.name.is_empty() {
-        app.editor.export.name = app.project.name.clone();
-    }
+    // (an empty name means the project's – shown as a hint; typed back in, the field could not
+    // be cleared to type another)
+    let project_name = app.project.name.clone();
     let folder: Option<PathBuf> = app.editor.export.destination.clone().or_else(|| project_folder(app));
     let exporting = matches!(app.editor.export.status, ExportStatus::Exporting(..));
     // "Choose …" next to the folder was pressed
@@ -223,7 +225,7 @@ fn export_form(app: &mut App, ui: &mut egui::Ui, p: &Palette) {
         let e = &mut app.editor.export;
         egui::Grid::new("export-grid").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
             ui.label(tr("Name", "Name"));
-            ui.add_enabled(!exporting, egui::TextEdit::singleline(&mut e.name).desired_width(f32::INFINITY));
+            ui.add_enabled(!exporting, egui::TextEdit::singleline(&mut e.name).hint_text(project_name.as_str()).desired_width(f32::INFINITY));
             ui.end_row();
             ui.label("Format");
             ui.vertical(|ui| {
@@ -429,22 +431,37 @@ fn start(app: &mut App, folder: PathBuf, replacing: bool) {
         })
         .ok();
     e.status = ExportStatus::Exporting(progress, rx);
-    crate::app::set_sleep_blocked(true);
+    crate::desktop::set_sleep_blocked(crate::desktop::AwakeFor::Render, true);
 }
 
 pub fn poll(app: &mut App) {
     let ExportStatus::Exporting(_, rx) = &app.editor.export.status else { return };
-    if let Ok(r) = rx.try_recv() {
-        crate::app::set_sleep_blocked(false);
-        app.editor.export.status = match r {
-            Ok(o) => {
-                app.editor.export.exported.retain(|p| *p != o.path);
-                app.editor.export.exported.push(o.path.clone());
-                app.editor.export.scanned = None;
-                ExportStatus::Finished(o)
-            }
-            Err(e) => ExportStatus::Failed(e),
-        };
+    let r = match rx.try_recv() {
+        Ok(r) => r,
+        Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        // The render thread is gone without an answer (it could not be started, or it broke
+        // down): that is a failed render, not one that runs for ever.
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(tr("Das Rendern wurde unterbrochen.", "Rendering was interrupted.").to_string()),
+    };
+    crate::desktop::set_sleep_blocked(crate::desktop::AwakeFor::Render, false);
+    app.editor.export.status = match r {
+        Ok(o) => {
+            app.editor.export.exported.retain(|p| *p != o.path);
+            app.editor.export.exported.push(o.path.clone());
+            app.editor.export.scanned = None;
+            ExportStatus::Finished(o)
+        }
+        Err(e) => ExportStatus::Failed(e),
+    };
+}
+
+/// The app is quitting: a render that runs is stopped, and waited for – it removes what it has
+/// written so far (left alone, half a film would stay under the name of a whole one).
+pub fn stop_for_exit(app: &mut App) {
+    if let ExportStatus::Exporting(progress, rx) = &app.editor.export.status {
+        progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = rx.recv_timeout(std::time::Duration::from_secs(10));
+        crate::desktop::set_sleep_blocked(crate::desktop::AwakeFor::Render, false);
     }
 }
 

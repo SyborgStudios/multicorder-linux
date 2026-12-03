@@ -23,6 +23,16 @@ enum Awake {
 static AWAKE: Mutex<Option<Awake>> = Mutex::new(None);
 /// What was asked for last (the lock itself arrives a moment later).
 static WANTED: Mutex<bool> = Mutex::new(false);
+/// Who wants the machine kept awake right now: the take, the render (`AwakeFor`)
+static REASONS: Mutex<[bool; 2]> = Mutex::new([false; 2]);
+
+/// What the machine is kept awake for. A take and a render can run at the same time: the one
+/// that ends first must not let go for the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AwakeFor {
+    Take = 0,
+    Render = 1,
+}
 
 /// Ask the login manager not to suspend or idle. This is what holds on every systemd desktop,
 /// whatever the portal's backend makes of an inhibit request.
@@ -78,8 +88,14 @@ pub fn awake_through() -> &'static str {
     }
 }
 
-/// Keep the machine from suspending or idling while recording (Mac: IOPMAssertion).
-pub fn set_sleep_blocked(on: bool) {
+/// Keep the machine from suspending or idling while recording or rendering (Mac: IOPMAssertion)
+/// – for as long as either of them asks for it.
+pub fn set_sleep_blocked(reason: AwakeFor, on: bool) {
+    let on = {
+        let mut reasons = REASONS.lock();
+        reasons[reason as usize] = on;
+        reasons.iter().any(|wanted| *wanted)
+    };
     {
         let mut wanted = WANTED.lock();
         if *wanted == on {

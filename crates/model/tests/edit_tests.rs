@@ -392,3 +392,71 @@ fn a_scenes_arrangement_can_be_copied_to_another() {
     assert_eq!(pasted.time, 5 * S, "the scene stays where it is");
     assert_eq!(pasted.layout.transition_duration, 1.2, "and keeps how long its change takes");
 }
+
+// ---------- Found by the review before the repository went public ----------
+
+fn on_track(t: &EditTimeline, track: Uuid) -> Vec<(EditTime, EditTime)> {
+    let mut v: Vec<(EditTime, EditTime)> = t.clips.iter().filter(|c| c.track_id == track).map(|c| (c.start, c.end())).collect();
+    v.sort();
+    v
+}
+
+fn no_clips_on_each_other(t: &EditTimeline) -> bool {
+    t.tracks.iter().all(|track| {
+        let clips = on_track(t, track.id);
+        clips.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+    })
+}
+
+/// Clips dragged together change rows together: clamped at the first track clip by clip, two
+/// that lay above each other ended on one track, on top of each other.
+#[test]
+fn clips_dragged_together_keep_their_rows_apart() {
+    let mut t = EditTimeline::default();
+    let ids = t.insert(&movie_with("One", 10.0, vec![], 1920, 1080), 0, 0, 0);
+    let more = t.insert(&movie_with("Two", 10.0, vec![], 1920, 1080), 0, 1, 0);
+    let (v1, v2) = (t.video_tracks()[0].id, t.video_tracks()[1].id);
+    let both = set(&[ids[0], more[0]]);
+    t.move_clips(&both, 0, -1, TrackKind::Video);
+    assert!(no_clips_on_each_other(&t), "V1 {:?}, V2 {:?}", on_track(&t, v1), on_track(&t, v2));
+    assert_eq!((on_track(&t, v1).len(), on_track(&t, v2).len()), (1, 1), "the lower one cannot go further down, so neither moves a row");
+    // Up they both go, by the same number of rows
+    t.move_clips(&both, 0, 1, TrackKind::Video);
+    assert!(no_clips_on_each_other(&t));
+    assert_eq!(t.video_tracks().len(), 3);
+    assert_eq!((on_track(&t, t.video_tracks()[1].id).len(), on_track(&t, t.video_tracks()[2].id).len()), (1, 1));
+}
+
+/// A recording with two sound tracks, linked: the lower sound dragged up alone must not land on
+/// the sound it is linked with (they move together in time, so they would lie on each other).
+#[test]
+fn a_clip_is_not_dragged_onto_one_it_is_linked_with() {
+    let mut t = EditTimeline::default();
+    let ids = t.insert(&movie_with("Take", 30.0, vec![vec![Uuid::new_v4()], vec![Uuid::new_v4()]], 1920, 1080), 0, 0, 0);
+    let sounds: Vec<Uuid> = ids.iter().copied().filter(|id| t.clip(*id).unwrap().content.track_kind() == TrackKind::Audio).collect();
+    assert_eq!(sounds.len(), 2);
+    let lower = sounds.iter().copied().max_by_key(|id| t.track_index(t.clip(*id).unwrap().track_id)).unwrap();
+    t.move_clips(&set(&[lower]), 2 * S, -1, TrackKind::Audio);
+    assert!(no_clips_on_each_other(&t));
+    assert_eq!(t.clips.len(), 3, "nothing was cut away");
+    assert!(t.clips.iter().all(|c| c.start == 2 * S && c.duration == 30 * S), "moved in time, all three");
+}
+
+/// "Cut Out Range" through a picture and its sound: what is left on the right still belongs
+/// together, as after a split.
+#[test]
+fn cutting_out_a_range_keeps_picture_and_sound_together_on_both_sides() {
+    let mut t = EditTimeline::default();
+    t.insert(&movie_with("Take", 10.0, vec![vec![Uuid::new_v4()]], 1920, 1080), 0, 0, 0);
+    t.delete_range(2 * S, 5 * S);
+    let left: Vec<&EditClip> = t.clips.iter().filter(|c| c.start == 0).collect();
+    let right: Vec<&EditClip> = t.clips.iter().filter(|c| c.start == 2 * S).collect();
+    assert_eq!((left.len(), right.len()), (2, 2));
+    assert!(left[0].link_id.is_some() && left[0].link_id == left[1].link_id);
+    assert!(right[0].link_id.is_some() && right[0].link_id == right[1].link_id, "the right halves are linked with each other");
+    assert_ne!(left[0].link_id, right[0].link_id, "… and not with the left ones");
+    // moved, the right picture takes its sound along
+    let picture = right.iter().find(|c| c.content.track_kind() == TrackKind::Video).unwrap().id;
+    t.move_clips(&set(&[picture]), 3 * S, 0, TrackKind::Video);
+    assert_eq!(t.clips.iter().filter(|c| c.start == 5 * S).count(), 2);
+}

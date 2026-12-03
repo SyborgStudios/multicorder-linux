@@ -15,7 +15,12 @@ use std::sync::Arc;
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
 pub const MODEL_FILE: &str = "ggml-small-q5_1.bin";
-const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
+/// The model as it is at one commit of its repository – not whatever lies under that name on the
+/// day of the download – and what that file is: its length and its SHA-256, as the repository
+/// states them. A file that is anything else is not used.
+const MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin";
+const MODEL_BYTES: u64 = 190_085_487;
+const MODEL_SHA256: &str = "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb";
 /// Ungefähre Größe (für die Anzeige vor dem Laden)
 pub const MODEL_MB: u32 = 190;
 
@@ -69,41 +74,107 @@ pub fn model_path() -> PathBuf {
     models_folder().join(MODEL_FILE)
 }
 
+/// Is a file of the model's length there? (For the interface, with every frame; whether it is
+/// the model itself is looked at before it is used: `download`.)
 pub fn model_ready() -> bool {
-    std::fs::metadata(model_path()).is_ok_and(|m| m.len() > 50_000_000)
+    std::fs::metadata(model_path()).is_ok_and(|m| m.len() == MODEL_BYTES)
 }
 
-/// Das Modell laden (einmal), mit Fortschritt.
-fn download(progress: &TranscriptionProgress) -> Result<()> {
-    if model_ready() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(models_folder())?;
-    let resp = ureq::get(MODEL_URL).call().map_err(|e| anyhow!("{}: {e}", tr("Sprachmodell nicht ladbar", "Could not download the speech model")))?;
-    let total: u64 = resp.header("Content-Length").and_then(|v| v.parse().ok()).unwrap_or(MODEL_MB as u64 * 1_000_000);
-    let tmp = model_path().with_extension("part");
-    let mut out = std::fs::File::create(&tmp)?;
-    let mut reader = resp.into_reader();
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 of a file, in hexadecimal.
+fn sha256_of(path: &std::path::Path) -> Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut sum = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buf = vec![0u8; 1 << 16];
-    let mut done = 0u64;
     loop {
-        if progress.cancel.load(Ordering::Relaxed) {
-            drop(out);
-            let _ = std::fs::remove_file(&tmp);
-            bail!("cancelled");
-        }
-        let n = reader.read(&mut buf)?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n])?;
-        done += n as u64;
-        progress.set(Phase::Downloading, done as f64 / total as f64);
+        sum.update(&buf[..n]);
     }
-    out.flush()?;
+    Ok(hex(sum.finish().as_ref()))
+}
+
+/// Das Modell laden (einmal), mit Fortschritt. What is used afterwards is the one file named
+/// above: a file of the right length that is not it (damaged, or put there by something else)
+/// is fetched anew, and a download that is not it is thrown away.
+fn download(progress: &TranscriptionProgress) -> Result<()> {
+    if model_ready() {
+        if sha256_of(&model_path()).is_ok_and(|sum| sum == MODEL_SHA256) {
+            return Ok(());
+        }
+        let _ = std::fs::remove_file(model_path());
+    }
+    std::fs::create_dir_all(models_folder())?;
+    let failed = |e: &dyn std::fmt::Display| anyhow!("{}: {e}", tr("Sprachmodell nicht ladbar", "Could not download the speech model"));
+    // (a connection that stalls ends by itself, instead of holding the captions for ever)
+    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(20)).timeout_read(std::time::Duration::from_secs(45)).build();
+    let resp = agent.get(MODEL_URL).call().map_err(|e| failed(&e))?;
+    // (a file of its own for every try: two tries at once do not write into each other)
+    let tmp = model_path().with_extension(format!("part-{}", uuid::Uuid::new_v4().simple()));
+    let mut out = std::fs::File::create(&tmp)?;
+    let mut reader = resp.into_reader();
+    let mut sum = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0u8; 1 << 16];
+    let mut done = 0u64;
+    let fetched = (|| -> Result<()> {
+        loop {
+            if progress.cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let n = reader.read(&mut buf).map_err(|e| failed(&e))?;
+            if n == 0 {
+                break;
+            }
+            done += n as u64;
+            // (never more than the model is long, whatever the server sends)
+            if done > MODEL_BYTES {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            sum.update(&buf[..n]);
+            progress.set(Phase::Downloading, done as f64 / MODEL_BYTES as f64);
+        }
+        out.flush()?;
+        Ok(())
+    })();
     drop(out);
+    let checked = fetched.and_then(|_| {
+        if done == MODEL_BYTES && hex(sum.finish().as_ref()) == MODEL_SHA256 {
+            Ok(())
+        } else {
+            Err(anyhow!(tr(
+                "Das geladene Sprachmodell ist nicht die erwartete Datei (Länge oder Prüfsumme stimmen nicht) – es wird nicht verwendet.",
+                "The downloaded speech model is not the expected file (its length or checksum differs) – it is not used."
+            )))
+        }
+    });
+    if let Err(e) = checked {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     std::fs::rename(&tmp, model_path())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod model_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_known_by_its_checksum() {
+        let path = std::env::temp_dir().join(format!("mc-sha-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::write(&path, b"abc").unwrap();
+        // (the SHA-256 of "abc", from the standard's own examples)
+        assert_eq!(sha256_of(&path).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(MODEL_SHA256.len(), 64);
+        assert!(MODEL_URL.contains("/resolve/") && !MODEL_URL.contains("/resolve/main/"), "a commit, not a branch");
+    }
 }
 
 /// Was this build made with speech recognition?
