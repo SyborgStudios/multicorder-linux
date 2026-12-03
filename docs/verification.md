@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-228 automated tests pass (`cargo test`): 126 of the project model (ported from the Mac's), 84 of
-the engine, 18 of the app. One engine test uploads pictures to the real graphics card and reads
+242 automated tests pass (`cargo test`): 139 of the project model (126 ported from the Mac's), 85
+of the engine, 18 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 On 2 December, on the code of release 0.4.0, every test tool of `tools/` ran once more, one
@@ -288,6 +288,68 @@ typed into and its buttons clicked:
   the 640 points it was given and ran under the button at the window's right edge. The row now
   begins further left when it would not fit, and only then; everywhere else the three modes
   stay where they were (the tour clicks them at the same places in every mode).
+
+### The review before the repository went public (3 December)
+
+Before the repository was made public, every tracked file was read through once more: eight
+readers, each with a share of the files, after a first pass over what 0.4.0 had changed. What
+they found and what was plain enough to fix at once is fixed. Each fix that a test or a scripted
+run can reach was first seen to fail on the build from before the fixes, kept aside for that.
+
+- 14 new tests, each failing on the code as it was: the search for a new project's name that
+  never ended for names of 119 characters and more; a project file whose folder name leads out
+  of the recordings folder; "Cut Now" with a file in the other format, with a late file whose
+  name sorts first, and with an output that went on in a new file; Normalize Audio and clips at
+  −∞ dB; clips dragged onto each other; a cut-out range and what it leaves linked; Smart Cut and
+  a second picture; the depth of a graph of 83 nodes; the checksum of a file.
+- `tools/review-test.sh` does the rest in the real app, 65 checks, all pass. On the build from
+  before, the same scenarios fail as they should:
+  - two cables set during a pause left a third, empty file, an output that joined in a
+    pause the take was stopped in a second one; now neither is there;
+  - a file output whose folder is a file system of 64 kB, next to one that records elsewhere:
+    the build from before said nothing until Stop, named "the file was not finished in time"
+    instead of "No space left", and the app stood at 1,327 MB when the take was stopped after ten seconds; now the notice comes
+    while the take runs, the full file ends where the disk did (5.2 s), the other file is whole
+    (10.3 s), and the app stays at about 160 MB;
+  - the only picture of an output deleted mid-take: the output goes on in a sound file, and the
+    two files together are as long as the take; its resolution changed mid-take: a second film
+    at 1280 points after the first at 1920, no picture left out in either; with separate tracks,
+    a second tone wired in mid-take: a second film with two sound tracks after the first with
+    one;
+  - an output that joined a take before a recordings folder was chosen: told once, writes
+    nothing, and has its file in the folder as soon as that is chosen through the menu (before:
+    no file for the rest of the take);
+  - Backspace typed behind the question for a new project's name took a node off the canvas (3
+    nodes before, 2 after); now the canvas keeps them;
+  - the edit went on playing after "New Project" (at 1.68 s a second later); now it stands at 0;
+  - "Open …" answered during a take replaced the recording project; now it is refused with a
+    notice. Over work that is in no project file it asks first: Cancel leaves the project,
+    "Don't Save" opens the other one, "Save As …" saves into the file chosen and only then opens
+    it, "Save" writes a changed project into its own file first – and an unchanged one is
+    replaced without a question;
+  - a node's name typed and ended with a click on the canvas was thrown away; now it is taken,
+    and Escape leaves the name as it was;
+  - a stream key typed for Twitch is Twitch's and not a typed-in server's; typed again with
+    that server named it is that server's and not YouTube's. The key itself appears nowhere in
+    what the app prints.
+- `examples/stream_key`, 14 checks: two servers on this computer stand in. The key is sent to
+  the one it was entered for; with the project pointed at the other, Record says why the stream
+  does not start, nobody connects there and the key never arrives. A key stored before servers
+  were kept with keys is used for a service's own server and not for a typed-in one.
+- The model for the captions: started with a file of the model's length that was not the model
+  (190,085,487 zero bytes), "Create Captions" threw it away, fetched the model from the commit
+  it is pinned to and ended with the file whose SHA-256 the repository states; no partial file
+  was left.
+- A guest: `examples/guest` passes with only VP8 and Opus decoded (31.9 pictures a second from
+  the guest, 240 of 240 recorded, sound both ways).
+- Media files with made-up box sizes: six of them through `examples/probe`, none ends it. Two
+  that play (and used to end in a panic and in an endless loop) are read like the good one.
+- Every other test tool ran once more on this code, all pass: joining a take, normalizing and
+  new projects 63, file dialogs 51 (two more: Open now asks about the demo project's work), the
+  walk through the interface 91, the live panel 55, Smart Cut by microphone 24, screen capture
+  18, Check Sync 13.
+- The Flatpak, built from this code and installed into an installation of its own:
+  `tools/flatpak-test.sh`, 74 checks, all pass. New among them: a stand-in for the panel (`tools/tray-watcher.py`) is told about the icon by the app's own connection, which has no name of its own, and gets the icon's id when it asks for it; the installed bundle may own no name on the session bus. "Open …" there asks about the open project's work first, too.
 
 ### Check Sync
 
@@ -808,6 +870,17 @@ Where this computer (four cores, Intel UHD 630) stops keeping up:
 - **The bundle on another machine.** The new, empty Flatpak installation it was installed into
   was on the development machine: same kernel, same graphics card, same desktop. What the
   runtime brings for AMD or NVIDIA graphics, and other desktops' portals, were not tried.
+
+- From the review of 3 December, fixed by reading and not provoked: what the export does when
+  its disk is slow or full, when its encoder fails or its thread ends, and when the app quits
+  while it renders; a project that cannot be saved because its disk is full; Hang Up with a
+  guest connected; "Remove Rumble" with noise removal off, by ear; a picture larger than the
+  graphics card's textures; a stream to a real server; a keyring that is locked; the selftest
+  ending with a failing status.
+- Once in about two hundred runs that day the app ended with a crash inside the Intel video
+  driver (`iHD_drv_video.so`) while the process was exiting, after "Cut Now" and with all files
+  written. Quitting right after "Cut Now" 44 more times, on this build and on the one from
+  before, did not bring it back.
 
 ## What testing changed
 
