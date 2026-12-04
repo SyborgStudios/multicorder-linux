@@ -35,6 +35,19 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.1" date="2026-12-04">
+      <description>
+        <ul>
+          <li>A file that can no longer be written, as on a full disk, is said at once instead of at Stop, and is fed no further</li>
+          <li>An output goes on in a new file when its picture or its sound is unwired or its resolution is changed</li>
+          <li>"Open …" asks before work that is in no project file goes: Save, Don't Save or Cancel</li>
+          <li>A stream key is kept with the server it was entered for and is sent to no other</li>
+          <li>A project file from somewhere else cannot send recordings out of the chosen folder or hang the app</li>
+          <li>The Flatpak owns no name on the session bus any more</li>
+          <li>Smaller fixes in "Cut Now", Normalize Audio, the export, the dialogs and for guests</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-02">
       <description>
         <ul>

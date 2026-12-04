@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/model", "crates/engine", "app"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 # The oldest Rust that builds this (a dependency asks for it); tools/check-system.sh reads it here
 rust-version = "1.96"

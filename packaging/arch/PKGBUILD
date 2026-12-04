@@ -3,7 +3,7 @@
 # Builds Multicorder from the repository's main branch:
 #   cd packaging/arch && makepkg -si
 pkgname=multicorder-git
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="Record cameras, microphones, screens and guests into files, streams and a virtual camera"
 arch=('x86_64' 'aarch64')
