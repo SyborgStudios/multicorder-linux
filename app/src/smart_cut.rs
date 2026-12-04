@@ -673,6 +673,65 @@ mod tests {
         assert_eq!(m.active_window_node, Some(a));
     }
 
+    /// Mac: `testTwoCapturesOfTheFocusedWindowDontTakeTurns`. Two captures can show the same
+    /// window (picked twice, or put back onto the same window by the desktop when its own was
+    /// closed): both then change together. The one followed stays, whatever order the map lists
+    /// them in – the big and the small picture of a Smart Cut must not swap again and again.
+    #[test]
+    fn two_captures_of_the_same_window_dont_take_turns() {
+        // What the second capture has delivered of the first one's pictures, per look (four a
+        // second): the same, up to three pictures late, a whole look late, or at a lower rate.
+        type Second = fn(u64, &[u64], usize) -> u64;
+        let same: Second = |total, _, _| total;
+        let a_few_late: Second = |total, _, i| total.saturating_sub([0, 2, 1, 3, 0, 1][i % 6]);
+        let a_look_late: Second = |_, earlier, i| if i == 0 { 0 } else { earlier[i - 1] };
+        let half_the_rate: Second = |total, _, _| total / 2;
+        let a_quarter_of_the_rate: Second = |total, _, _| total / 4;
+        // Pictures of the window per look: steady typing, bursts with pauses, a blinking cursor
+        // and little else, a video.
+        let steady = |_: usize| 8u64;
+        let bursts = |i: usize| if i % 20 < 8 { 8 } else { 0 };
+        let little = |i: usize| (i % 2) as u64 + 1;
+        let video = |_: usize| 15u64;
+        let paces: [(&str, &dyn Fn(usize) -> u64); 4] = [("steady", &steady), ("bursts", &bursts), ("little", &little), ("video", &video)];
+        let seconds: [(&str, Second, usize); 5] = [
+            ("the same", same, 0),
+            ("a few pictures late", a_few_late, 0),
+            ("a look late", a_look_late, 0),
+            // A capture at a lower rate may lose the lead once – and never gets it back
+            ("half the rate", half_the_rate, 1),
+            ("a quarter of the rate", a_quarter_of_the_rate, 1),
+        ];
+        for (pace_name, pace) in paces {
+            for (second_name, second, allowed) in seconds {
+                // New IDs every round: the map lists the two in either order
+                for round in 0..40 {
+                    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+                    // Either of the two may be the one that lags
+                    let (first, late) = if round % 2 == 0 { (a, b) } else { (b, a) };
+                    let mut m = ActivityMonitor::default();
+                    let mut totals: Vec<u64> = Vec::new();
+                    let mut total = 0;
+                    let mut followed = None;
+                    let mut changes = 0;
+                    for i in 0..400 {
+                        total += pace(i);
+                        totals.push(total);
+                        m.follow_windows(&frames(&[(first, total), (late, second(total, &totals, i))]), true, i as f64 * 0.25);
+                        if m.active_window_node != followed {
+                            if followed.is_some() {
+                                changes += 1;
+                            }
+                            followed = m.active_window_node;
+                        }
+                    }
+                    assert!(followed.is_some(), "{pace_name}, {second_name}: no window was followed");
+                    assert!(changes <= allowed, "{pace_name}, {second_name}: the followed capture changed {changes} times");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_window_that_is_no_longer_captured_is_forgotten() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());

@@ -15,8 +15,8 @@ beeps' onsets are read from the finished file.
 
 ### Tests
 
-242 automated tests pass (`cargo test`): 139 of the project model (126 ported from the Mac's), 85
-of the engine, 18 of the app. One engine test uploads pictures to the real graphics card and reads
+243 automated tests pass (`cargo test`): 139 of the project model (126 ported from the Mac's), 85
+of the engine, 19 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
 On 2 December, on the code of release 0.4.0, every test tool of `tools/` ran once more, one
