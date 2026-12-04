@@ -19,6 +19,22 @@ beeps' onsets are read from the finished file.
 of the engine, 19 of the app. One engine test uploads pictures to the real graphics card and reads
 them back (Vulkan and OpenGL).
 
+One of the app's tests (4 December) plays 100 seconds of two captures that show the same
+window – the second one the same, a few pictures late, a whole look late, or at a lower rate,
+in either order – and Smart Cut has to stay with the capture it follows: it never changes (at
+a lower rate once at most). With the margin taken out of that logic the test fails with 264
+changes.
+
+On 4 December, on the code of release 0.4.1 (the review's fixes, no new features), every test
+tool of `tools/` ran once more, one after the other on the throwaway desktop – 391 checks, all
+pass: screen capture 18, file dialogs 51 and 11 with the real GTK dialog, the live panel 55,
+Smart Cut by microphone 24, Check Sync 13, joining a take, normalizing and new projects 63, the
+walk through the interface 91, the review's scenarios 65 (the full disk is said while the take
+runs, its file ends at 5.2 s, the app stays at 181 MB). Of the trial programs: the format run,
+13 of 13; the stream key against two servers, 14 of 14; outputs joining a take – no picture
+dropped, picture against sound at +1 ms in every file, beeps and flashes of all files on the
+same moments of the take.
+
 On 2 December, on the code of release 0.4.0, every test tool of `tools/` ran once more, one
 after the other on the throwaway desktop – 324 checks, all pass: screen capture 18, file
 dialogs 49 and 11 with the real GTK dialog, the live panel 55, Smart Cut by microphone 24,
@@ -696,6 +712,14 @@ pictures in six seconds at 1080p. With OpenGL (`WGPU_BACKEND=gl`) all 180 arrive
 
 ### Flatpak
 
+**The bundle of release 0.4.1** (4 December, built from the commit the release is tagged at),
+installed into a new, empty Flatpak installation and run there by `tools/flatpak-test.sh` – 74
+checks, all pass, four minutes. The bundle names its version, the selftest is at 180 of 180
+pictures and +0…+1 ms, and everything the rig did on 0.4.0 (below) holds. The six checks it got
+with the review are among them: a stand-in for the panel is told about the icon by the app's
+own connection and gets the icon's id when it asks, and the bundle owns no name on the session
+bus; "Open …" over the demo project's work asks first.
+
 **The bundle of release 0.4.0** (2 December, built from the commit the release is tagged at),
 installed into a new, empty Flatpak installation and run there by `tools/flatpak-test.sh`,
 which has a part for what is new in this version – 68 checks, all pass, four minutes. (A
@@ -1069,3 +1093,7 @@ Found by running, not by reading:
   soon as Stop is pressed, while the take's files are still being closed – answered quickly, the
   take's "Cut Now" would have turned up in the new project. It waits until the files are closed,
   and `workflow-test` asks for a new project right after Stop to see that it does.
+- The Flatpak's test empties its working folder, `~/.cache/multicorder-flatpak-test`, when it
+  starts. On 4 December the new installation the bundle of 0.4.1 was to be tried in had been
+  put into that very folder: the test removed it and then failed 60 of its checks with "not
+  installed". It refuses such an installation now, before it removes anything.

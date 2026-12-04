@@ -41,6 +41,8 @@ installation=${FLATPAK_USER_DIR:?}
 # A home of its own for the app: Flatpak keeps an app's data under ~/.var/app, and cannot be
 # told another place. Not under /tmp or the runtime directory – the sandbox has its own of both.
 work=$real_home/.cache/multicorder-flatpak-test
+# (that folder is emptied here and at the end: an installation to try must not lie in it)
+case "$installation/" in "$work"/*) echo "flatpak-test: FLATPAK_USER_DIR lies in $work, which this test empties – put the installation somewhere else" >&2; exit 2 ;; esac
 rm -rf "$work"
 home=$work/home
 data=$home/.var/app/$ID/data
